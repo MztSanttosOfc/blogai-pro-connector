@@ -1,0 +1,6 @@
+# Impede acesso direto ao diretório
+Options -Indexes
+<Files *.php>
+Order allow,deny
+Deny from all
+</Files>
