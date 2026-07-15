@@ -1,0 +1,30 @@
+/* BlogAI Pro — admin styles */
+.blogai-pro-wrap { --bap-primary:#4f46e5; --bap-primary-hover:#4338ca; --bap-bg:#f8fafc; --bap-card:#fff; --bap-border:#e2e8f0; --bap-text:#0f172a; --bap-muted:#64748b; --bap-ok:#10b981; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:var(--bap-text); }
+.blogai-pro-wrap h1 { font-size:24px; font-weight:600; margin:0; }
+.blogai-pro-header { display:flex; align-items:center; justify-content:space-between; margin:16px 0 24px; }
+.blogai-pro-status { padding:4px 10px; border-radius:999px; font-size:12px; font-weight:600; }
+.blogai-pro-status--ok { background:rgba(16,185,129,.12); color:var(--bap-ok); }
+.blogai-pro-muted { color:var(--bap-muted); font-size:13px; }
+.blogai-pro-grid { display:grid; gap:16px; }
+.blogai-pro-grid--4 { grid-template-columns:repeat(4,1fr); }
+.blogai-pro-grid--2 { grid-template-columns:1fr 1fr; }
+@media (max-width:960px){ .blogai-pro-grid--4,.blogai-pro-grid--2{grid-template-columns:1fr;} }
+.blogai-pro-card { background:var(--bap-card); border:1px solid var(--bap-border); border-radius:12px; padding:20px; box-shadow:0 1px 2px rgba(15,23,42,.04); }
+.blogai-pro-card--wide { margin-top:20px; }
+.blogai-pro-card__label { display:block; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--bap-muted); }
+.blogai-pro-card__value { display:block; font-size:28px; font-weight:700; margin-top:8px; }
+.blogai-pro-progress { height:10px; background:var(--bap-border); border-radius:999px; overflow:hidden; margin:12px 0 8px; }
+.blogai-pro-progress__bar { height:100%; background:var(--bap-primary); border-radius:999px; }
+.blogai-pro-form { display:flex; flex-direction:column; gap:14px; }
+.blogai-pro-form label { display:flex; flex-direction:column; gap:6px; font-size:13px; font-weight:600; }
+.blogai-pro-form input, .blogai-pro-form select { padding:10px 12px; border:1px solid var(--bap-border); border-radius:8px; font-size:14px; }
+.blogai-pro-form__inline { flex-direction:row !important; align-items:center; gap:8px; }
+.blogai-pro-form__message { min-height:1em; font-size:13px; }
+.blogai-pro-form__message--err { color:#dc2626; }
+.blogai-pro-form__message--ok  { color:var(--bap-ok); }
+.blogai-pro-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:16px; }
+.blogai-pro-preview { min-height:200px; padding:16px; border:1px dashed var(--bap-border); border-radius:8px; background:#fbfbfd; }
+.blogai-pro-card--auth { max-width:440px; margin:40px auto; text-align:center; }
+.blogai-pro-brand { font-size:22px; font-weight:700; margin-bottom:8px; }
+.blogai-pro-brand__pro { color:var(--bap-primary); margin-left:4px; }
+.blogai-pro-login .blogai-pro-form { text-align:left; margin-top:16px; }
