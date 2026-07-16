@@ -1,0 +1,1218 @@
+openapi: 3.1.0
+info:
+  title: BlogAI Pro — Official API
+  version: 1.0.0-draft
+  summary: >
+    API REST oficial do BlogAI Pro. Documento gerado a partir da análise
+    do repositório MztSanttosOfc/blogai-pro (branch main). Cobre os
+    endpoints HTTP que já existem hoje e os endpoints REST v1
+    planejados como fachada sobre os createServerFn existentes.
+  description: |
+    ## Fontes
+    Esta especificação foi produzida somente a partir da leitura do código
+    do projeto (nada foi inventado):
+
+    - `src/routes/api/public/**` — endpoints HTTP já existentes (cron + webhook).
+    - `src/lib/*.functions.ts` — createServerFn atuais (RPC do TanStack Start).
+    - `src/lib/*.server.ts` — lógica pura reutilizável.
+    - `src/integrations/supabase/auth-middleware.ts` — auth Bearer Supabase.
+    - `docs/api/ARCHITECTURE.md` — arquitetura oficial da API v1 (Fase 0).
+    - `supabase/migrations/**` — schema, RLS, RPCs (`has_role`, `admin_*`,
+      `activate_payment`).
+
+    ## Estado atual
+    - **Existente e público (HTTP):** `/api/public/hooks/publish-scheduled`
+      e `/api/public/webhooks/syncpay`.
+    - **Existente via RPC (createServerFn):** todos os módulos listados em
+      `tags`. Ainda **não** são HTTP REST — o Plugin WordPress / apps
+      Android / iOS não conseguem consumir diretamente. A migração está
+      descrita em `docs/api/ARCHITECTURE.md` (Fases 1–5).
+    - **Planejado (`/api/v1/*`):** endpoints marcados abaixo com
+      `x-status: planned`. Serão thin adapters sobre `*.server.ts`.
+
+    ## Autenticação
+    - Web/Android/iOS first-party: `Authorization: Bearer <supabase_access_token>`.
+    - Plugin WordPress / SDKs externos: mesmo Bearer até a Fase 3, quando
+      chaves de API por usuário serão introduzidas (tabela `api_keys`).
+
+    ## Envelope de resposta
+    Todas as respostas seguem o mesmo shape (ver `components.schemas.Envelope*`).
+
+    ## Compatibilidade
+    - `/api/v1/*` é estável. Adições são retrocompatíveis.
+    - Breaking changes exigem `/api/v2/*` com prazo de sunset de 6 meses.
+  contact:
+    name: BlogAI Pro
+    url: https://blogai-pro.lovable.app
+  license:
+    name: Proprietary
+
+servers:
+  - url: https://blogai-pro.lovable.app
+    description: Produção
+  - url: https://project--{projectId}-dev.lovable.app
+    description: Preview estável
+    variables:
+      projectId:
+        default: bc038101-3bf4-4819-853d-ff1b78f0ba85
+
+tags:
+  - name: Public Hooks
+    description: Endpoints HTTP públicos já existentes (cron + webhooks).
+  - name: Auth
+    description: Sessão do usuário (Bearer Supabase).
+  - name: Profile
+    description: Perfil do usuário autenticado.
+  - name: Credits
+    description: Créditos de IA (balance + transações).
+  - name: Articles
+    description: Geração e biblioteca de artigos.
+  - name: Blogger
+    description: Integração Google Blogger (OAuth + publicação).
+  - name: Scheduling
+    description: Agendamento de publicações.
+  - name: SEO
+    description: Google Search Console — desempenho de SEO.
+  - name: Clusters
+    description: Cluster de conteúdo (tópico central + satélites).
+  - name: Pages
+    description: Páginas legais / site (Sobre, Contato, Privacidade, Termos).
+  - name: Monetization
+    description: Páginas obrigatórias para monetização (AdSense).
+  - name: Rewards
+    description: Missões, quiz e recompensas em créditos.
+  - name: Payments
+    description: Pagamentos (PIX via SyncPay) e status financeiro.
+  - name: Admin
+    description: Rotas administrativas (papel `admin`/`owner`).
+  - name: Blog Check
+    description: Análise técnica e de SEO de um blog externo.
+
+security:
+  - bearerAuth: []
+
+paths:
+
+  # =====================================================================
+  # 1) ENDPOINTS QUE JÁ EXISTEM COMO HTTP (não são createServerFn)
+  # =====================================================================
+
+  /api/public/hooks/publish-scheduled:
+    post:
+      tags: [Public Hooks]
+      summary: Executa publicações agendadas devidas
+      description: |
+        Endpoint chamado pelo `pg_cron` (via `pg_net`) a cada minuto. Não
+        requer autenticação. Idempotente. Publica no Blogger todo
+        `scheduled_post` cuja `publish_at` já venceu.
+      security: []
+      x-status: existing
+      x-source: src/routes/api/public/hooks/publish-scheduled.ts
+      responses:
+        "200":
+          description: OK — retorno de `runScheduledPublishing()`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                additionalProperties: true
+        "500": { $ref: '#/components/responses/InternalError' }
+
+  /api/public/webhooks/syncpay:
+    post:
+      tags: [Public Hooks, Payments]
+      summary: Webhook de status de transação SyncPay
+      description: |
+        Recebe notificações de mudança de status de transações. O corpo é
+        tratado como **não confiável**: apenas o identificador é lido; o
+        status real é consultado diretamente na API do SyncPay antes de
+        ativar o plano. Rate-limit best-effort de 30 req/min por IP.
+        Payload máx.: 16 KiB.
+      security: []
+      x-status: existing
+      x-source: src/routes/api/public/webhooks/syncpay.ts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Aceita variações do payload SyncPay.
+              additionalProperties: true
+      responses:
+        "200": { description: Reconhecido. }
+        "400": { description: Payload inválido ou identifier ausente. }
+        "413": { description: Payload maior que 16 KiB. }
+        "429": { description: Rate limit por IP excedido. }
+        "500": { description: Falha ao verificar/ativar transação. }
+
+  # =====================================================================
+  # 2) API v1 PLANEJADA — thin adapters sobre createServerFn existentes.
+  #    Todas marcadas com x-status: planned.
+  # =====================================================================
+
+  # ---- Auth -----------------------------------------------------------
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      summary: Retorna o usuário autenticado
+      x-status: planned
+      x-source-rpc: N/A (usa auth-middleware.ts)
+      responses:
+        "200":
+          description: Perfil compacto do usuário
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnvelopeAuthMe' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  # ---- Profile --------------------------------------------------------
+  /api/v1/profile:
+    get:
+      tags: [Profile]
+      summary: Retorna o perfil completo (plano, créditos, etc.)
+      x-status: planned
+      responses:
+        "200": { description: Perfil do usuário }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  # ---- Credits --------------------------------------------------------
+  /api/v1/credits:
+    get:
+      tags: [Credits]
+      summary: Saldo de créditos e uso do período
+      x-status: planned
+      x-source-rpc: getFinancialOverview / profiles.credits
+      responses:
+        "200": { description: Balance e uso }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  # ---- Articles -------------------------------------------------------
+  /api/v1/articles:
+    get:
+      tags: [Articles]
+      summary: Lista artigos do usuário
+      x-status: planned
+      x-source-rpc: (a extrair de articles.functions.ts na Fase 2)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Sort'
+        - name: status
+          in: query
+          schema: { type: string, enum: [draft, published, scheduled] }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 120 }
+      responses:
+        "200":
+          description: Lista paginada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnvelopeArticleList' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+    post:
+      tags: [Articles]
+      summary: Gera um novo artigo com IA
+      x-status: planned
+      x-source-rpc: articles.functions.ts → generateArticle (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GenerateArticleInput' }
+      responses:
+        "201":
+          description: Artigo gerado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnvelopeArticle' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "402":
+          description: Créditos insuficientes / plano necessário
+        "422": { $ref: '#/components/responses/ValidationError' }
+        "503": { description: IA indisponível }
+
+  /api/v1/articles/analyze:
+    post:
+      tags: [Articles]
+      summary: Analisa um tópico e retorna estratégia SEO
+      x-status: planned
+      x-source-rpc: articles.functions.ts → analyzeTopic (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AnalyzeTopicInput' }
+      responses:
+        "200":
+          description: Análise
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnvelopeTopicAnalysis' }
+        "422": { $ref: '#/components/responses/ValidationError' }
+
+  /api/v1/articles/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    get:
+      tags: [Articles]
+      summary: Detalha um artigo
+      x-status: planned
+      responses:
+        "200": { description: Artigo }
+        "404": { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Articles]
+      summary: Atualiza campos do artigo
+      x-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200": { description: Artigo atualizado }
+    delete:
+      tags: [Articles]
+      summary: Remove artigo
+      x-status: planned
+      responses:
+        "204": { description: Removido }
+
+  /api/v1/articles/{id}/publish:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    post:
+      tags: [Articles, Blogger]
+      summary: Publica artigo no Blogger conectado
+      x-status: planned
+      x-source-rpc: blogger.functions.ts → publishArticleToBlogger (POST)
+      responses:
+        "202": { description: Publicação enfileirada ou concluída }
+        "409": { description: Blogger não conectado }
+
+  # ---- Blogger --------------------------------------------------------
+  /api/v1/blogger/auth-url:
+    post:
+      tags: [Blogger]
+      summary: Gera URL de OAuth do Blogger
+      x-status: planned
+      x-source-rpc: blogger.functions.ts → getBloggerAuthUrl (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                redirectUri: { type: string, format: uri }
+              required: [redirectUri]
+      responses:
+        "200":
+          description: URL de autorização
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url: { type: string, format: uri }
+
+  /api/v1/blogger/connect:
+    post:
+      tags: [Blogger]
+      summary: Troca o code do OAuth pelo refresh token
+      x-status: planned
+      x-source-rpc: blogger.functions.ts → connectBlogger (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: { type: string }
+                redirectUri: { type: string, format: uri }
+              required: [code, redirectUri]
+      responses:
+        "200": { description: Conectado }
+        "409": { description: Já conectado }
+
+  /api/v1/blogger/status:
+    get:
+      tags: [Blogger]
+      summary: Estado da conexão Blogger
+      x-status: planned
+      x-source-rpc: blogger.functions.ts → getBloggerStatus (GET)
+      responses:
+        "200":
+          description: Estado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BloggerStatus' }
+
+  /api/v1/blogger/blogs:
+    get:
+      tags: [Blogger]
+      summary: Lista os blogs Blogger do usuário
+      x-status: planned
+      x-source-rpc: blogger.functions.ts → listBloggerBlogs (GET)
+      responses:
+        "200":
+          description: Blogs
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/BloggerBlog' }
+
+  /api/v1/blogger/select:
+    post:
+      tags: [Blogger]
+      summary: Define o blog padrão de publicação
+      x-status: planned
+      x-source-rpc: blogger.functions.ts → selectBloggerBlog (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                blogId: { type: string }
+              required: [blogId]
+      responses:
+        "200": { description: OK }
+
+  /api/v1/blogger/disconnect:
+    delete:
+      tags: [Blogger]
+      summary: Remove a conexão Blogger
+      x-status: planned
+      x-source-rpc: blogger.functions.ts → disconnectBlogger (POST)
+      responses:
+        "204": { description: Desconectado }
+
+  # ---- Scheduling -----------------------------------------------------
+  /api/v1/scheduled-posts:
+    get:
+      tags: [Scheduling]
+      summary: Lista posts agendados
+      x-status: planned
+      x-source-rpc: scheduling.functions.ts → listScheduledPosts (GET)
+      responses:
+        "200":
+          description: Lista
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnvelopeScheduledList' }
+    post:
+      tags: [Scheduling]
+      summary: Agenda uma publicação
+      x-status: planned
+      x-source-rpc: scheduling.functions.ts → schedulePost (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScheduleInput' }
+      responses:
+        "201": { description: Agendado }
+        "409": { description: Conflito de horário }
+
+  /api/v1/scheduled-posts/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    patch:
+      tags: [Scheduling]
+      summary: Reagenda
+      x-status: planned
+      x-source-rpc: scheduling.functions.ts → rescheduleScheduledPost (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                publishAt: { type: string, format: date-time }
+              required: [publishAt]
+      responses:
+        "200": { description: Atualizado }
+    delete:
+      tags: [Scheduling]
+      summary: Cancela / remove agendamento
+      x-status: planned
+      x-source-rpc: scheduling.functions.ts → cancelScheduledPost / deleteScheduledPost
+      responses:
+        "204": { description: Removido }
+
+  /api/v1/scheduled-posts/{id}/logs:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    get:
+      tags: [Scheduling]
+      summary: Logs de execução do agendamento
+      x-status: planned
+      x-source-rpc: scheduling.functions.ts → getScheduledPostLogs (GET)
+      responses:
+        "200": { description: Logs }
+
+  # ---- SEO ------------------------------------------------------------
+  /api/v1/seo/performance:
+    post:
+      tags: [SEO]
+      summary: Desempenho de SEO via Google Search Console
+      x-status: planned
+      x-source-rpc: seo-performance.functions.ts → getSeoPerformance (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SeoPerformanceInput' }
+      responses:
+        "200":
+          description: Métricas
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnvelopeSeoPerformance' }
+        "403": { description: Sem permissão no GSC }
+
+  # ---- Clusters -------------------------------------------------------
+  /api/v1/clusters:
+    get:
+      tags: [Clusters]
+      summary: Lista clusters do usuário
+      x-status: planned
+      x-source-rpc: clusters.functions.ts → listClusters (GET)
+      responses:
+        "200": { description: Lista }
+    post:
+      tags: [Clusters]
+      summary: Gera cluster (não salva)
+      x-status: planned
+      x-source-rpc: clusters.functions.ts → generateCluster (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GenerateClusterInput' }
+      responses:
+        "200": { description: Cluster gerado }
+
+  /api/v1/clusters/save:
+    post:
+      tags: [Clusters]
+      summary: Salva um cluster gerado
+      x-status: planned
+      x-source-rpc: clusters.functions.ts → saveCluster (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "201": { description: Salvo }
+
+  /api/v1/clusters/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    delete:
+      tags: [Clusters]
+      summary: Remove cluster
+      x-status: planned
+      x-source-rpc: clusters.functions.ts → deleteCluster (POST)
+      responses:
+        "204": { description: Removido }
+
+  # ---- Site Pages -----------------------------------------------------
+  /api/v1/site/settings:
+    get:
+      tags: [Pages]
+      summary: Retorna configurações do site
+      x-status: planned
+      x-source-rpc: pages.functions.ts → getSiteSettings (GET)
+      responses:
+        "200": { description: Settings }
+    put:
+      tags: [Pages]
+      summary: Salva configurações do site
+      x-status: planned
+      x-source-rpc: pages.functions.ts → saveSiteSettings (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200": { description: OK }
+
+  /api/v1/site/pages:
+    get:
+      tags: [Pages]
+      summary: Lista páginas do site
+      x-status: planned
+      x-source-rpc: pages.functions.ts → listSitePages (GET)
+      responses:
+        "200": { description: Lista }
+    post:
+      tags: [Pages]
+      summary: Gera uma página com IA
+      x-status: planned
+      x-source-rpc: pages.functions.ts → generateSitePage (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                type:
+                  type: string
+                  enum: [sobre, contato, privacidade, termos, cookies, disclaimer, dmca]
+              required: [type]
+      responses:
+        "201": { description: Página gerada }
+
+  /api/v1/site/pages/adsense-kit:
+    post:
+      tags: [Pages, Monetization]
+      summary: Gera o kit obrigatório de páginas para AdSense
+      x-status: planned
+      x-source-rpc: pages.functions.ts → generateAdsenseKit (POST)
+      responses:
+        "201": { description: Kit gerado }
+
+  /api/v1/site/pages/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    patch:
+      tags: [Pages]
+      summary: Salva alterações em uma página
+      x-status: planned
+      x-source-rpc: pages.functions.ts → saveSitePage (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200": { description: OK }
+    delete:
+      tags: [Pages]
+      summary: Remove página
+      x-status: planned
+      x-source-rpc: pages.functions.ts → deleteSitePage (POST)
+      responses:
+        "204": { description: Removida }
+
+  /api/v1/site/pages/{id}/publish:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    post:
+      tags: [Pages, Blogger]
+      summary: Publica página no Blogger
+      x-status: planned
+      x-source-rpc: pages.functions.ts → publishSitePageToBlogger (POST)
+      responses:
+        "202": { description: Publicando }
+
+  # ---- Monetization ---------------------------------------------------
+  /api/v1/monetization/pages/generate:
+    post:
+      tags: [Monetization]
+      summary: Gera uma página exigida para monetização
+      x-status: planned
+      x-source-rpc: monetization.functions.ts → generateRequiredPage (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "201": { description: Gerada }
+        "403": { description: Requer plano Premium }
+
+  # ---- Rewards --------------------------------------------------------
+  /api/v1/rewards:
+    get:
+      tags: [Rewards]
+      summary: Dados de recompensas do usuário (missões + progresso)
+      x-status: planned
+      x-source-rpc: rewards.functions.ts → getRewardData (GET)
+      responses:
+        "200": { description: Dados de recompensas }
+
+  /api/v1/rewards/missions/{id}/open:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    post:
+      tags: [Rewards]
+      summary: Abre uma missão (registra intenção de leitura)
+      x-status: planned
+      x-source-rpc: rewards.functions.ts → openMission (POST)
+      responses:
+        "200": { description: Missão aberta }
+
+  /api/v1/rewards/missions/{id}/reader-mode:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    post:
+      tags: [Rewards]
+      summary: Retorna a estratégia de leitura da missão
+      x-status: planned
+      x-source-rpc: rewards.functions.ts → getMissionReaderMode (POST)
+      responses:
+        "200": { description: Estratégia }
+
+  /api/v1/rewards/missions/{id}/submit:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    post:
+      tags: [Rewards]
+      summary: Envia respostas do quiz e recebe créditos
+      x-status: planned
+      x-source-rpc: rewards.functions.ts → submitMission (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                answers:
+                  type: array
+                  items: { type: integer, minimum: 0 }
+              required: [answers]
+      responses:
+        "200":
+          description: Resultado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MissionSubmitResult' }
+
+  /api/v1/rewards/embed-probe:
+    post:
+      tags: [Rewards]
+      summary: Testa se uma URL pode ser incorporada em iframe (X-Frame-Options / CSP)
+      x-status: planned
+      x-source-rpc: rewards.functions.ts → probeEmbeddable (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                url: { type: string, format: uri }
+              required: [url]
+      responses:
+        "200": { description: Resultado da sonda }
+
+  # ---- Payments -------------------------------------------------------
+  /api/v1/payments/pix:
+    post:
+      tags: [Payments]
+      summary: Cria cobrança PIX via SyncPay
+      x-status: planned
+      x-source-rpc: payments.functions.ts → createPixPayment (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreatePixInput' }
+      responses:
+        "201":
+          description: Cobrança criada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PixCharge' }
+        "502": { description: Falha upstream SyncPay }
+
+  /api/v1/payments/{id}/status:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    get:
+      tags: [Payments]
+      summary: Consulta status de um pagamento
+      x-status: planned
+      x-source-rpc: payments.functions.ts → checkPaymentStatus (POST)
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [pending, paid, failed, refunded]
+
+  /api/v1/payments/overview:
+    get:
+      tags: [Payments]
+      summary: Visão financeira do usuário
+      x-status: planned
+      x-source-rpc: payments.functions.ts → getFinancialOverview (GET)
+      responses:
+        "200": { description: Overview }
+
+  # ---- Admin ---------------------------------------------------------
+  /api/v1/admin/me/role:
+    get:
+      tags: [Admin]
+      summary: Retorna a role do usuário atual
+      x-status: planned
+      x-source-rpc: admin.functions.ts → getMyRole (GET)
+      responses:
+        "200":
+          description: Role
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  role: { type: string, enum: [user, admin, owner] }
+
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      summary: Lista usuários (admin)
+      x-status: planned
+      x-source-rpc: admin.functions.ts → adminListUsers (GET)
+      responses:
+        "200": { description: Lista }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  /api/v1/admin/stats:
+    get:
+      tags: [Admin]
+      summary: Estatísticas globais
+      x-status: planned
+      x-source-rpc: admin.functions.ts → adminGetStats (GET)
+      responses:
+        "200": { description: Stats }
+
+  /api/v1/admin/users/plan:
+    post:
+      tags: [Admin]
+      summary: Altera plano de um usuário
+      x-status: planned
+      x-source-rpc: admin.functions.ts → adminSetPlan (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminSetPlanInput' }
+      responses:
+        "200": { description: OK }
+
+  /api/v1/admin/users/credits:
+    post:
+      tags: [Admin]
+      summary: Ajusta créditos de um usuário
+      x-status: planned
+      x-source-rpc: admin.functions.ts → adminAdjustCredits (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminAdjustCreditsInput' }
+      responses:
+        "200": { description: OK }
+
+  /api/v1/admin/audit-logs:
+    get:
+      tags: [Admin]
+      summary: Lista logs de auditoria
+      x-status: planned
+      x-source-rpc: admin.functions.ts → adminListAuditLogs (GET)
+      responses:
+        "200": { description: Logs }
+
+  # ---- Blog Check -----------------------------------------------------
+  /api/v1/blog-check/analyze:
+    post:
+      tags: [Blog Check]
+      summary: Analisa um blog externo (SEO + técnico)
+      x-status: planned
+      x-source-rpc: blog-check.functions.ts → analyzeBlog (POST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                url: { type: string, format: uri }
+              required: [url]
+      responses:
+        "200": { description: Relatório }
+        "422": { $ref: '#/components/responses/ValidationError' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Supabase access token do usuário autenticado.
+
+  parameters:
+    PathId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    PerPage:
+      name: per_page
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    Sort:
+      name: sort
+      in: query
+      schema: { type: string, example: -created_at }
+
+  responses:
+    Unauthorized:
+      description: Token ausente ou inválido.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/EnvelopeError' }
+    Forbidden:
+      description: Autenticado, sem permissão.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/EnvelopeError' }
+    NotFound:
+      description: Recurso inexistente.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/EnvelopeError' }
+    ValidationError:
+      description: Falha de validação Zod.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/EnvelopeError' }
+    InternalError:
+      description: Erro interno.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/EnvelopeError' }
+
+  schemas:
+    # ---- Envelope ----------------------------------------------------
+    Meta:
+      type: object
+      properties:
+        request_id: { type: string, example: req_01H... }
+        api_version: { type: string, example: v1 }
+        pagination:
+          type: object
+          properties:
+            page: { type: integer }
+            per_page: { type: integer }
+            total: { type: integer }
+            total_pages: { type: integer }
+            has_next: { type: boolean }
+            has_prev: { type: boolean }
+
+    EnvelopeError:
+      type: object
+      required: [success, error, meta]
+      properties:
+        success: { type: boolean, enum: [false] }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - unauthorized
+                - invalid_token
+                - forbidden
+                - not_admin
+                - not_premium
+                - validation_error
+                - invalid_body
+                - missing_field
+                - not_found
+                - conflict
+                - already_exists
+                - insufficient_credits
+                - plan_required
+                - blogger_not_connected
+                - blogger_unauthorized
+                - blogger_publish_failed
+                - gsc_not_connected
+                - gsc_permission_denied
+                - gsc_no_data
+                - ai_unavailable
+                - ai_quota_exceeded
+                - ai_rate_limited
+                - ai_content_empty
+                - payment_failed
+                - payment_provider_error
+                - upstream_error
+                - internal_error
+            message: { type: string }
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  field: { type: string }
+                  message: { type: string }
+        meta: { $ref: '#/components/schemas/Meta' }
+
+    EnvelopeAuthMe:
+      type: object
+      properties:
+        success: { type: boolean, enum: [true] }
+        data:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            email: { type: string, format: email }
+            plan: { type: string, enum: [free, pro, premium, teste] }
+            credits: { type: integer }
+        meta: { $ref: '#/components/schemas/Meta' }
+
+    # ---- Articles ---------------------------------------------------
+    GenerateArticleInput:
+      type: object
+      required: [keyword]
+      properties:
+        keyword: { type: string, minLength: 2, maxLength: 120 }
+        title: { type: string, maxLength: 160 }
+        wordCount: { type: integer, minimum: 300, maximum: 3000, default: 800 }
+        tone: { type: string, default: Profissional, maxLength: 40 }
+        language: { type: string, default: Português, maxLength: 40 }
+        secondaryKeywords:
+          type: array
+          items: { type: string, maxLength: 80 }
+          maxItems: 15
+        audience: { type: string, maxLength: 200 }
+        searchIntent: { type: string, maxLength: 160 }
+        objective: { type: string, maxLength: 200 }
+        country: { type: string, maxLength: 60 }
+        category: { type: string, maxLength: 80 }
+        slug: { type: string, maxLength: 120 }
+        metaHint: { type: string, maxLength: 260 }
+        structure:
+          type: array
+          items: { type: string, maxLength: 160 }
+          maxItems: 20
+
+    AnalyzeTopicInput:
+      type: object
+      required: [topic]
+      properties:
+        topic: { type: string, minLength: 2, maxLength: 120 }
+        language: { type: string, default: Português, maxLength: 40 }
+        country: { type: string, default: Brasil, maxLength: 60 }
+
+    Article:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        meta_description: { type: string }
+        content: { type: string, description: Markdown }
+        headings:
+          type: array
+          items:
+            type: object
+            properties:
+              type: { type: string, enum: [h2, h3] }
+              text: { type: string }
+        faq:
+          type: array
+          items:
+            type: object
+            properties:
+              question: { type: string }
+              answer: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+        status: { type: string, enum: [draft, published, scheduled] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    EnvelopeArticle:
+      type: object
+      properties:
+        success: { type: boolean, enum: [true] }
+        data: { $ref: '#/components/schemas/Article' }
+        meta: { $ref: '#/components/schemas/Meta' }
+
+    EnvelopeArticleList:
+      type: object
+      properties:
+        success: { type: boolean, enum: [true] }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Article' }
+        meta: { $ref: '#/components/schemas/Meta' }
+
+    TopicAnalysis:
+      type: object
+      properties:
+        mainKeyword: { type: string }
+        secondaryKeywords: { type: array, items: { type: string } }
+        searchIntent: { type: string }
+        audience: { type: string }
+        tone: { type: string }
+        structure: { type: array, items: { type: string } }
+        recommendedWordCount: { type: integer }
+        metaDescription: { type: string }
+        tags: { type: array, items: { type: string } }
+        faq: { type: array, items: { type: string } }
+        category: { type: string }
+        slug: { type: string }
+        titleSuggestion: { type: string }
+        competition: { type: string }
+        trafficPotential: { type: string }
+        strategy: { type: string }
+
+    EnvelopeTopicAnalysis:
+      type: object
+      properties:
+        success: { type: boolean, enum: [true] }
+        data: { $ref: '#/components/schemas/TopicAnalysis' }
+        meta: { $ref: '#/components/schemas/Meta' }
+
+    # ---- Blogger ----------------------------------------------------
+    BloggerStatus:
+      type: object
+      properties:
+        connected: { type: boolean }
+        selectedBlogId: { type: string, nullable: true }
+        selectedBlogName: { type: string, nullable: true }
+
+    BloggerBlog:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        url: { type: string, format: uri }
+
+    # ---- Scheduling -------------------------------------------------
+    ScheduleInput:
+      type: object
+      required: [articleId, publishAt]
+      properties:
+        articleId: { type: string, format: uuid }
+        publishAt: { type: string, format: date-time }
+
+    ScheduledPost:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        articleId: { type: string, format: uuid }
+        publishAt: { type: string, format: date-time }
+        status: { type: string, enum: [pending, running, done, failed, canceled] }
+        attempts: { type: integer }
+        lastError: { type: string, nullable: true }
+
+    EnvelopeScheduledList:
+      type: object
+      properties:
+        success: { type: boolean, enum: [true] }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/ScheduledPost' }
+        meta: { $ref: '#/components/schemas/Meta' }
+
+    # ---- SEO --------------------------------------------------------
+    SeoPerformanceInput:
+      type: object
+      required: [siteUrl]
+      properties:
+        siteUrl: { type: string, format: uri }
+        startDate: { type: string, format: date }
+        endDate: { type: string, format: date }
+        dimensions:
+          type: array
+          items: { type: string, enum: [query, page, country, device, date] }
+
+    EnvelopeSeoPerformance:
+      type: object
+      properties:
+        success: { type: boolean, enum: [true] }
+        data:
+          type: object
+          additionalProperties: true
+        meta: { $ref: '#/components/schemas/Meta' }
+
+    # ---- Clusters ---------------------------------------------------
+    GenerateClusterInput:
+      type: object
+      required: [topic]
+      properties:
+        topic: { type: string, minLength: 3, maxLength: 160 }
+        language: { type: string, default: Português, maxLength: 40 }
+        satelliteCount: { type: integer, minimum: 3, maximum: 10, default: 6 }
+
+    # ---- Rewards ----------------------------------------------------
+    MissionSubmitResult:
+      type: object
+      properties:
+        correct: { type: integer }
+        total: { type: integer }
+        creditsAwarded: { type: integer }
+        passed: { type: boolean }
+
+    # ---- Payments ---------------------------------------------------
+    CreatePixInput:
+      type: object
+      required: [planId]
+      properties:
+        planId: { type: string }
+        amount: { type: number, minimum: 0 }
+
+    PixCharge:
+      type: object
+      properties:
+        id: { type: string }
+        qrCode: { type: string }
+        qrCodeImage: { type: string, description: base64 PNG }
+        expiresAt: { type: string, format: date-time }
+        status: { type: string, enum: [pending, paid, failed] }
+
+    # ---- Admin ------------------------------------------------------
+    AdminSetPlanInput:
+      type: object
+      required: [userId, plan]
+      properties:
+        userId: { type: string, format: uuid }
+        plan: { type: string, enum: [free, pro, premium, teste] }
+
+    AdminAdjustCreditsInput:
+      type: object
+      required: [userId, mode, amount]
+      properties:
+        userId: { type: string, format: uuid }
+        mode: { type: string, enum: [add, remove, set] }
+        amount: { type: integer, minimum: 0, maximum: 9999999 }
+        reason: { type: string, maxLength: 300 }
