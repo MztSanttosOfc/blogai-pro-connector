@@ -539,9 +539,21 @@ class Client {
 			'headers'     => $headers,
 			'body'        => isset( $args['body'] ) ? wp_json_encode( $args['body'] ) : null,
 		];
-		$response  = wp_remote_request( $url, $request_args );
+		// Retry com espera só onde repetir é seguro: GET (leitura) ou
+		// escrita com Idempotency-Key tratada por quem chama. Cobre
+		// transporte (cURL 52/18: resposta vazia/fechada) e 502/503/504
+		// intermitentes do Worker — sem espera, as tentativas caíam na
+		// mesma janela de falha.
 		$can_retry = 'GET' === strtoupper( $method ) || ! empty( $args['idempotent_retry'] );
-		for ( $attempt = 0; is_wp_error( $response ) && $can_retry && $attempt < 3; $attempt++ ) {
+		$response  = wp_remote_request( $url, $request_args );
+		for ( $attempt = 0; $can_retry && $attempt < 3; $attempt++ ) {
+			$code_now = is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response );
+			$empty_ok = ! is_wp_error( $response ) && $code_now < 400
+				&& '' === trim( (string) wp_remote_retrieve_body( $response ) );
+			if ( ! is_wp_error( $response ) && ! in_array( $code_now, [ 502, 503, 504 ], true ) && ! $empty_ok ) {
+				break;
+			}
+			sleep( [ 1, 2, 4 ][ $attempt ] );
 			$response = wp_remote_request( $url, $request_args );
 		}
 
