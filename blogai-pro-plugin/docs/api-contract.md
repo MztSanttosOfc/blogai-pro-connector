@@ -1,4 +1,4 @@
-# BlogAI Pro — contrato de API esperado pelo plugin WordPress v1.1.0
+# BlogAI Pro — contrato de API esperado pelo plugin WordPress v1.1.1
 
 Base: `https://app.monzart.com.br/api/v1` · Auth: `Authorization: Bearer <API key>`
 Envelope: `{ "data": ..., "error": null, "meta": { ... } }`
@@ -11,7 +11,8 @@ Plano, créditos, contagens e tráfego (Search Console) do site.
 ```json
 { "data": {
   "plan": "premium", "credits": 1234, "credits_used": 56,
-  "articles_generated": 40, "articles_published": 12,
+  "articles": { "total": 40, "draft": 28, "published": 12, "wordpress": 9 },
+  "pages": { "total": 4, "published": 4 }, "scheduling": { "pending": 2 },
   "renews_at": "2027-01-26T00:00:00Z",
   "traffic": { "clicks": 10, "impressions": 200, "ctr": 0.05, "position": 8.4 }
 } }
@@ -29,10 +30,11 @@ estado honesto, sem estimar). **Fallback atual:** compõe de
 - `DELETE /articles/{id}`
 - `POST /articles/{id}/wordpress` callback de publicação no WP:
 ```json
-{ "wp_post_id": 123, "wp_url": "https://site/post/", "wp_status": "publish|draft|future",
-  "site_url": "https://site", "scheduled_at": "2027-01-01T12:00:00Z|null" }
+{ "wordpress_post_id": 123, "wordpress_post_url": "https://site/post/",
+  "status": "publish|draft|future", "site_url": "https://site",
+  "published_at": "2027-01-01T12:00:00Z|null" }
 ```
-  Header `Idempotency-Key: wp-pub-{article_id}-{wp_post_id}`.
+  Aliases `wp_post_id`/`wp_url`/`wp_status`/`scheduled_at` também são aceitos pelo app; o plugin envia os dois conjuntos. Header `Idempotency-Key: wp-pub-{article_id}-{post_id}-{status}-{hash}`.
   Esperado: marcar artigo como publicado/agendado e guardar o vínculo.
   **Fallback atual:** pendência guardada no post meta
   `_blogai_pro_callback_pending` com nova tentativa automática (cron).
@@ -41,11 +43,11 @@ estado honesto, sem estimar). **Fallback atual:** compõe de
 - `GET /pages` → lista de páginas do app (mesmo formato de artigo).
 - `POST /pages` gerar página com IA (campos do POST /articles + `type:"page"`).
   **Fallback atual:** gera via `POST /articles` e cria página nativa no WP.
-- `POST /pages/{id}/wordpress` callback igual ao de artigos.
+- `POST /pages/{type|id}/wordpress` callback com `wordpress_page_id`/`wordpress_page_url`/`status` (aliases `wp_*` aceitos).
 
 ## Agendamento
 - `GET /scheduling` → `data: [ {id,article_id,title,status,scheduled_at} ]`
-- `POST /scheduling { article_id, scheduled_at (ISO 8601) }`
+- `POST /scheduling { article_id, scheduled_at }` — ISO 8601 ou `Y-m-d H:i:s` (UTC); formato inválido é 422, nunca agenda/publica na hora.
 - `DELETE /scheduling/{id}`
 O agendamento que publica de verdade é o post `future` nativo do WP;
 o registro no app é espelho para a Biblioteca do app refletir o estado.

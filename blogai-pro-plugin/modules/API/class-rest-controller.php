@@ -139,8 +139,9 @@ class REST_Controller {
 		foreach ( $res['items'] as &$item ) {
 			$item = $this->apply_override( $item );
 			$wp_id = $publisher->find_existing( (string) $item['id'] );
-			$item['wp_post_id'] = $wp_id ?: null;
-			$item['wp_status']  = $wp_id ? get_post_status( $wp_id ) : null;
+			// Vínculo local (meta) ou o registrado no app pelo callback.
+			$item['wp_post_id'] = $wp_id ?: ( $item['wordpress_post_id'] ?? null );
+			$item['wp_status']  = $wp_id ? get_post_status( $wp_id ) : ( $item['wordpress_status'] ?? null );
 			$item['wp_edit_url'] = $wp_id ? get_edit_post_link( $wp_id, 'raw' ) : null;
 		}
 		unset( $item );
@@ -268,14 +269,20 @@ class REST_Controller {
 		// Edições vindas da tela têm prioridade sobre o salvo.
 		$article = array_merge( $article, $this->sanitize_article_payload( $r ) );
 
-		$status = sanitize_text_field( (string) $r->get_param( 'status' ) );
-		$opts   = [
-			'status'             => in_array( $status, [ 'draft', 'publish', 'future' ], true ) ? $status : '',
+		$resolved = $this->resolve_schedule(
+			sanitize_text_field( (string) $r->get_param( 'status' ) ),
+			sanitize_text_field( (string) ( $r->get_param( 'publish_at' ) ?: $r->get_param( 'scheduled_at' ) ) )
+		);
+		if ( is_wp_error( $resolved ) ) {
+			return $this->respond( $resolved );
+		}
+		$opts = [
+			'status'             => $resolved['status'],
 			'category_id'        => (int) $r->get_param( 'category_id' ),
 			'category'           => sanitize_text_field( (string) $r->get_param( 'category' ) ),
 			'tags'               => $this->sanitize_tags( $r->get_param( 'tags' ) ) ?: ( $article['tags'] ?? [] ),
 			'featured_image_url' => esc_url_raw( (string) ( $r->get_param( 'featured_image_url' ) ?: $article['featured_image_url'] ?? '' ) ),
-			'publish_at'         => sanitize_text_field( (string) ( $r->get_param( 'publish_at' ) ?: $r->get_param( 'scheduled_at' ) ) ),
+			'publish_at'         => $resolved['publish_at'],
 		];
 		$result = ( new Publisher() )->publish( $article, $opts );
 		if ( is_wp_error( $result ) ) {
@@ -290,7 +297,7 @@ class REST_Controller {
 		if ( 'future' === $result['status'] && $opts['publish_at'] ) {
 			$sched = $this->api->schedule_post( [
 				'article_id'   => $id,
-				'scheduled_at' => gmdate( 'c', (int) strtotime( $opts['publish_at'] ) ),
+				'scheduled_at' => gmdate( 'c', (int) Publisher::parse_schedule( $opts['publish_at'] ) ),
 			] );
 			$app_schedule = is_wp_error( $sched ) ? false : true;
 		}
@@ -308,12 +315,17 @@ class REST_Controller {
 	}
 
 	private function send_callback( string $article_id, int $post_id, string $status, string $publish_at = '' ): bool {
+		$when    = 'future' === $status && $publish_at ? gmdate( 'c', (int) Publisher::parse_schedule( $publish_at ) ) : null;
 		$payload = [
-			'wp_post_id'   => $post_id,
-			'wp_url'       => get_permalink( $post_id ) ?: '',
-			'wp_status'    => $status,
-			'site_url'     => home_url(),
-			'scheduled_at' => 'future' === $status && $publish_at ? gmdate( 'c', (int) strtotime( $publish_at ) ) : null,
+			'wordpress_post_id'  => $post_id,
+			'wordpress_post_url' => get_permalink( $post_id ) ?: '',
+			'status'             => $status,
+			'wp_post_id'         => $post_id,
+			'wp_url'             => get_permalink( $post_id ) ?: '',
+			'wp_status'          => $status,
+			'site_url'           => home_url(),
+			'published_at'       => $when,
+			'scheduled_at'       => $when,
 		];
 		$res = $this->api->wordpress_callback( $article_id, $payload );
 		if ( is_wp_error( $res ) ) {
@@ -377,11 +389,18 @@ class REST_Controller {
 		if ( '' === $article['title'] ) {
 			return $this->respond( new WP_Error( 'blogai_pro_validation', __( 'Informe o título da página.', 'blogai-pro' ), [ 'status' => 422 ] ) );
 		}
-		$status = sanitize_text_field( (string) $r->get_param( 'status' ) );
+		$resolved = $this->resolve_schedule(
+			sanitize_text_field( (string) $r->get_param( 'status' ) ),
+			sanitize_text_field( (string) ( $r->get_param( 'publish_at' ) ?: $r->get_param( 'scheduled_at' ) ) ),
+			'draft'
+		);
+		if ( is_wp_error( $resolved ) ) {
+			return $this->respond( $resolved );
+		}
 		$result = ( new Publisher() )->publish( $article, [
 			'post_type'  => 'page',
-			'status'     => in_array( $status, [ 'draft', 'publish', 'future' ], true ) ? $status : 'draft',
-			'publish_at' => sanitize_text_field( (string) $r->get_param( 'publish_at' ) ),
+			'status'     => $resolved['status'],
+			'publish_at' => $resolved['publish_at'],
 		] );
 		if ( is_wp_error( $result ) ) {
 			return $this->respond( $result );
@@ -389,8 +408,10 @@ class REST_Controller {
 		$callback = null;
 		if ( '' !== $article['id'] ) {
 			$cb       = $this->api->page_wordpress_callback( $article['id'], [
-				'wp_post_id' => $result['post_id'], 'wp_url' => get_permalink( $result['post_id'] ) ?: '',
-				'wp_status' => $result['status'], 'site_url' => home_url(),
+				'wordpress_page_id' => $result['post_id'], 'wordpress_page_url' => get_permalink( $result['post_id'] ) ?: '',
+				'status' => $result['status'], 'wp_post_id' => $result['post_id'],
+				'wp_url' => get_permalink( $result['post_id'] ) ?: '', 'wp_status' => $result['status'],
+				'site_url' => home_url(),
 			] );
 			$callback = ! is_wp_error( $cb );
 		}
@@ -466,8 +487,51 @@ class REST_Controller {
 
 	public function scheduled_create( WP_REST_Request $r ): WP_REST_Response {
 		// Agendar de verdade = post futuro nativo (+ registro no app).
+		if ( empty( $r['id'] ) && $r->get_param( 'article_id' ) ) {
+			$r->set_param( 'id', sanitize_text_field( (string) $r->get_param( 'article_id' ) ) );
+		}
 		$r->set_param( 'status', 'future' );
 		return $this->publish_article( $r );
+	}
+
+	/**
+	 * Normaliza status+data de agendamento. Regras (nunca publica na
+	 * hora por ambiguidade):
+	 *  - status 'scheduled'/'future' exige data futura válida;
+	 *  - data presente (publish_at/scheduled_at) com status vazio ou
+	 *    'publish' vira agendamento ('future'); com 'draft' é 422;
+	 *  - formato não reconhecido ou data passada é 422;
+	 *  - status desconhecido é 422 (antes caía no padrão e publicava).
+	 * Formatos: ISO 8601 com fuso, "Y-m-d H:i:s" em UTC e
+	 * datetime-local (horário do site). Retorna publish_at em ISO UTC.
+	 *
+	 * @return array{status:string,publish_at:string}|WP_Error
+	 */
+	private function resolve_schedule( string $status, string $publish_at, string $empty_status = '' ): array|WP_Error {
+		$status = strtolower( trim( $status ) );
+		if ( 'scheduled' === $status ) {
+			$status = 'future';
+		}
+		if ( '' !== $status && ! in_array( $status, [ 'draft', 'publish', 'future' ], true ) ) {
+			return new WP_Error( 'blogai_pro_bad_status', __( 'Status inválido; use draft, publish ou future (agendar). Nada foi publicado.', 'blogai-pro' ), [ 'status' => 422 ] );
+		}
+		if ( '' !== trim( $publish_at ) ) {
+			$when = Publisher::parse_schedule( $publish_at );
+			if ( ! $when ) {
+				return new WP_Error( 'blogai_pro_bad_schedule', __( 'Formato de data não reconhecido; use ISO 8601 ou Y-m-d H:i:s (UTC). Nada foi publicado.', 'blogai-pro' ), [ 'status' => 422 ] );
+			}
+			if ( $when <= time() ) {
+				return new WP_Error( 'blogai_pro_bad_schedule', __( 'A data de agendamento precisa estar no futuro. Nada foi publicado.', 'blogai-pro' ), [ 'status' => 422 ] );
+			}
+			if ( 'draft' === $status ) {
+				return new WP_Error( 'blogai_pro_bad_schedule', __( 'Rascunho com data de agendamento é ambíguo; escolha agendar ou remover a data.', 'blogai-pro' ), [ 'status' => 422 ] );
+			}
+			return [ 'status' => 'future', 'publish_at' => gmdate( 'c', $when ) ];
+		}
+		if ( 'future' === $status ) {
+			return new WP_Error( 'blogai_pro_bad_schedule', __( 'Informe a data futura do agendamento. Nada foi publicado.', 'blogai-pro' ), [ 'status' => 422 ] );
+		}
+		return [ 'status' => '' === $status ? $empty_status : $status, 'publish_at' => '' ];
 	}
 
 	public function scheduled_cancel( WP_REST_Request $r ): WP_REST_Response {

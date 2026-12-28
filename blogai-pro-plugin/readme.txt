@@ -4,7 +4,7 @@ Tags: ai, blog, seo, content generator, wordpress
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 8.0
-Stable tag: 1.1.0
+Stable tag: 1.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -23,6 +23,12 @@ Recursos: dashboard com plano/créditos/tráfego, gerador com categoria/tags/ima
 Instalação manual: envie a pasta `blogai-pro/` para `/wp-content/plugins/` e ative pelo menu Plugins.
 
 == Changelog ==
+= 1.1.1 =
+* Callback de publicação alinhado ao app (wordpress_post_id/wordpress_post_url/status, com aliases wp_* aceitos dos dois lados); vínculo aparece na Biblioteca.
+* Dashboard lê as contagens aninhadas da API (articles.total/published/wordpress).
+* Agendamento: formatos ISO e "Y-m-d H:i:s" (UTC) normalizados; formato inválido ou status ambíguo é rejeitado (422), nunca publica na hora.
+* Geração: resposta vazia/502 não duplica — antes de repetir, confere a biblioteca e reaproveita o artigo já criado, com a mesma Idempotency-Key.
+
 = 1.1.0 =
 * Botões do Gerador e da Biblioteca ligados: editar, duplicar, excluir, salvar rascunho, publicar e agendar.
 * Publicação idempotente: o mesmo artigo atualiza o mesmo post, sem duplicar; callback ao app ao publicar.

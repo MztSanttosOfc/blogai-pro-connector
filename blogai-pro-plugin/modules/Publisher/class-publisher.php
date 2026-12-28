@@ -84,10 +84,16 @@ class Publisher {
 			if ( ! empty( $article['slug'] ) ) {
 				$postarr['post_name'] = sanitize_title( $article['slug'] );
 			}
+			// Agendamento é estrito: data presente exige status future e
+			// formato reconhecido; qualquer ambiguidade é 422, nunca
+			// publica imediatamente por engano de formato/status.
+			if ( ! empty( $opts['publish_at'] ) && 'future' !== $status ) {
+				return new \WP_Error( 'blogai_pro_bad_schedule', __( 'Data de agendamento informada sem status de agendamento; nada foi publicado.', 'blogai-pro' ), [ 'status' => 422 ] );
+			}
 			if ( 'future' === $status ) {
-				$when = ! empty( $opts['publish_at'] ) ? strtotime( (string) $opts['publish_at'] ) : false;
+				$when = ! empty( $opts['publish_at'] ) ? self::parse_schedule( (string) $opts['publish_at'] ) : false;
 				if ( ! $when || $when <= time() ) {
-					return new \WP_Error( 'blogai_pro_bad_schedule', __( 'Informe uma data futura válida para agendar.', 'blogai-pro' ), [ 'status' => 422 ] );
+					return new \WP_Error( 'blogai_pro_bad_schedule', __( 'Informe uma data futura válida para agendar (ISO 8601 ou Y-m-d H:i:s em UTC).', 'blogai-pro' ), [ 'status' => 422 ] );
 				}
 				$postarr['post_date']     = get_date_from_gmt( gmdate( 'Y-m-d H:i:s', $when ) );
 				$postarr['post_date_gmt'] = gmdate( 'Y-m-d H:i:s', $when );
@@ -153,6 +159,41 @@ class Publisher {
 		} finally {
 			delete_transient( $lock_key );
 		}
+	}
+
+	/**
+	 * Parse estrito de data de agendamento -> timestamp UTC, ou false.
+	 * Aceitos: ISO 8601 com fuso (2026-12-29T15:00:00Z / -03:00),
+	 * "Y-m-d H:i:s" (interpretado em UTC, com sufixo UTC opcional) e
+	 * "Y-m-d\\TH:i[:s]" sem fuso (horário do site, campo datetime-local).
+	 * Qualquer outro formato retorna false para a rota rejeitar (422).
+	 */
+	public static function parse_schedule( string $raw ): int|false {
+		$raw = trim( $raw );
+		if ( '' === $raw ) {
+			return false;
+		}
+		$utc = new \DateTimeZone( 'UTC' );
+		// Y-m-d H:i:s [UTC]
+		if ( preg_match( '/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\s*UTC)?$/i', $raw, $m ) ) {
+			$dt = \DateTimeImmutable::createFromFormat( '!Y-m-d H:i:s', $m[1], $utc );
+			return ( $dt && $dt->format( 'Y-m-d H:i:s' ) === $m[1] ) ? $dt->getTimestamp() : false;
+		}
+		// ISO 8601 com fuso explícito.
+		if ( preg_match( '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})$/i', $raw ) ) {
+			try {
+				return ( new \DateTimeImmutable( $raw ) )->getTimestamp();
+			} catch ( \Exception ) {
+				return false;
+			}
+		}
+		// datetime-local sem fuso: horário configurado do site.
+		if ( preg_match( '/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2})?$/', $raw, $m ) ) {
+			$fmt = isset( $m[2] ) && '' !== $m[2] ? '!Y-m-d\\TH:i:s' : '!Y-m-d\\TH:i';
+			$dt  = \DateTimeImmutable::createFromFormat( $fmt, $raw, wp_timezone() );
+			return $dt ? $dt->getTimestamp() : false;
+		}
+		return false;
 	}
 
 	private function category_id_by_name( string $name ): int {
