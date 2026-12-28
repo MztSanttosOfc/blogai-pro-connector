@@ -29,7 +29,7 @@ class Publisher {
 
 		$postarr = [
 			'post_title'   => sanitize_text_field( $article['title'] ?? '' ),
-			'post_content' => wp_kses_post( $article['content'] ?? '' ),
+			'post_content' => wp_kses_post( $this->markdown_to_html( (string) ( $article['content'] ?? '' ) ) ),
 			'post_excerpt' => sanitize_textarea_field( $article['excerpt'] ?? '' ),
 			'post_status'  => $status,
 			'post_type'    => 'post',
@@ -61,6 +61,30 @@ class Publisher {
 		do_action( 'blogai_pro_after_publish', $post_id, $article, $opts );
 
 		return $post_id;
+	}
+
+	private function markdown_to_html( string $md ): string {
+		if ( preg_match( '/<(p|h2|h3|ul|ol|blockquote)[\\s>]/i', $md ) ) return $md;
+		$lines = preg_split( '/\\R/', $md ); $html = ''; $in_list = false;
+		foreach ( $lines as $line ) {
+			$line = trim( $line );
+			if ( preg_match( '/^[-*]\\s+(.*)$/', $line, $m ) ) { if ( ! $in_list ) { $html .= '<ul>'; $in_list = true; } $html .= '<li>' . $this->inline( $m[1] ) . '</li>'; continue; }
+			if ( $in_list ) { $html .= '</ul>'; $in_list = false; }
+			if ( '' === $line || '---' === $line ) continue;
+			if ( preg_match( '/^###\\s+(.*)$/', $line, $m ) ) $html .= '<h3>' . $this->inline( $m[1] ) . '</h3>';
+			elseif ( preg_match( '/^##\\s+(.*)$/', $line, $m ) ) $html .= '<h2>' . $this->inline( $m[1] ) . '</h2>';
+			elseif ( preg_match( '/^#\\s+(.*)$/', $line, $m ) ) $html .= '<h2>' . $this->inline( $m[1] ) . '</h2>';
+			else $html .= '<p>' . $this->inline( $line ) . '</p>';
+		}
+		if ( $in_list ) $html .= '</ul>';
+		return $html;
+	}
+
+	private function inline( string $text ): string {
+		$text = esc_html( $text );
+		$text = preg_replace( '/\\*\\*(.+?)\\*\\*/', '<strong>$1</strong>', $text );
+		$text = preg_replace( '/(?<!\\*)\\*([^*]+)\\*(?!\\*)/', '<em>$1</em>', $text );
+		return preg_replace( '/\\[([^\\]]+)\\]\\((https?:[^)\\s]+)\\)/', '<a href="$2">$1</a>', $text );
 	}
 
 	private function attach_featured_image( int $post_id, string $url ): void {
