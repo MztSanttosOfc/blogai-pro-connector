@@ -28,3 +28,8 @@
 .blogai-pro-brand { font-size:22px; font-weight:700; margin-bottom:8px; }
 .blogai-pro-brand__pro { color:var(--bap-primary); margin-left:4px; }
 .blogai-pro-login .blogai-pro-form { text-align:left; margin-top:16px; }
+.blogai-pro-row-actions { display:flex; gap:4px; flex-wrap:wrap; }
+.blogai-pro-row-actions .button { margin:0; }
+.blogai-pro-preview__image { max-width:100%; height:auto; border-radius:8px; margin-bottom:12px; }
+.blogai-pro-schedule-inline { display:inline-flex; gap:6px; align-items:center; }
+.blogai-pro-form textarea { padding:10px 12px; border:1px solid var(--bap-border); border-radius:8px; font-size:14px; }
