@@ -1,6 +1,6 @@
 <?php
 /**
- * Cliente HTTP oficial do BlogAI Pro (v1.1.0).
+ * Cliente HTTP oficial do BlogAI Pro (v1.1.1).
  *
  * Contrato esperado da API do app (ver docs/api-contract.md):
  *   GET    /dashboard                          plano, créditos, contagens, tráfego
@@ -103,14 +103,24 @@ class Client {
 	}
 
 	private function normalize_dashboard( array $res ): array {
-		$d       = isset( $res['dashboard'] ) && is_array( $res['dashboard'] ) ? $res['dashboard'] : $res;
-		$traffic = $d['traffic'] ?? null;
+		$d        = isset( $res['dashboard'] ) && is_array( $res['dashboard'] ) ? $res['dashboard'] : $res;
+		$traffic  = $d['traffic'] ?? null;
+		// API atual devolve contagens aninhadas: articles{total,draft,
+		// published,wordpress}, pages{total,published}, scheduling{pending}.
+		$articles = isset( $d['articles'] ) && is_array( $d['articles'] ) ? $d['articles'] : [];
+		$pages    = isset( $d['pages'] ) && is_array( $d['pages'] ) ? $d['pages'] : [];
+		$sched    = isset( $d['scheduling'] ) && is_array( $d['scheduling'] ) ? $d['scheduling'] : [];
 		return [
 			'plan'               => $d['plan'] ?? $d['profile']['plan'] ?? '—',
 			'credits'            => (int) ( $d['credits'] ?? $d['credits_balance'] ?? $d['balance'] ?? 0 ),
 			'credits_used'       => (int) ( $d['credits_used'] ?? $d['used'] ?? 0 ),
-			'articles_generated' => (int) ( $d['articles_generated'] ?? $d['articles_total'] ?? $d['total_articles'] ?? 0 ),
-			'articles_published' => (int) ( $d['articles_published'] ?? $d['published_articles'] ?? 0 ),
+			'articles_generated' => (int) ( $articles['total'] ?? $d['articles_generated'] ?? $d['articles_total'] ?? $d['total_articles'] ?? 0 ),
+			'articles_published' => (int) ( $articles['published'] ?? $d['articles_published'] ?? $d['published_articles'] ?? 0 ),
+			'articles_draft'     => (int) ( $articles['draft'] ?? 0 ),
+			'articles_wordpress' => (int) ( $articles['wordpress'] ?? 0 ),
+			'pages_total'        => (int) ( $pages['total'] ?? $d['pages_total'] ?? 0 ),
+			'pages_published'    => (int) ( $pages['published'] ?? 0 ),
+			'scheduling_pending' => (int) ( $sched['pending'] ?? $d['scheduling_pending'] ?? 0 ),
 			'renews_at'          => $d['renews_at'] ?? null,
 			'traffic'            => is_array( $traffic ) ? $traffic : null,
 			'source'             => 'api',
@@ -133,13 +143,88 @@ class Client {
 	public function generate_article( array $params ): array|WP_Error {
 		$key = (string) ( $params['_idempotency_key'] ?? 'wp-gen-' . wp_generate_uuid4() );
 		unset( $params['_idempotency_key'] );
-		$res = $this->request( 'POST', '/articles', [
-			'body'             => $params,
-			'timeout'          => 180,
-			'headers'          => [ 'Idempotency-Key' => $key ],
-			'idempotent_retry' => true,
-		] );
-		return is_wp_error( $res ) ? $res : self::normalize_article( $res );
+		// Foto da biblioteca antes: se a resposta se perder (502/vazia/
+		// cURL 52) mas o servidor concluir, o retry NÃO gera de novo —
+		// primeiro procura artigo novo (id fora da foto) e reaproveita.
+		$keyword = (string) ( $params['keyword'] ?? $params['topic'] ?? '' );
+		$before  = $this->library_ids( $keyword );
+		$last    = null;
+		for ( $attempt = 0; $attempt < 4; $attempt++ ) {
+			if ( $attempt > 0 ) {
+				$found = $this->find_new_article( $keyword, $before );
+				if ( $found ) {
+					return $found;
+				}
+				sleep( [ 2, 5, 10 ][ $attempt - 1 ] );
+				$found = $this->find_new_article( $keyword, $before );
+				if ( $found ) {
+					return $found;
+				}
+			}
+			$res = $this->request( 'POST', '/articles', [
+				'body'    => $params,
+				'timeout' => 180,
+				'headers' => [ 'Idempotency-Key' => $key ],
+			] );
+			if ( ! is_wp_error( $res ) ) {
+				return self::normalize_article( $res );
+			}
+			$last = $res;
+			if ( ! $this->is_ambiguous_failure( $res ) ) {
+				return $res;
+			}
+			Helpers::log( 'Generate ambiguous failure, checking library before retry', [ 'attempt' => $attempt, 'error' => $res->get_error_message() ] );
+		}
+		$found = $this->find_new_article( $keyword, $before );
+		return $found ?: $last;
+	}
+
+	/** Ids atuais da biblioteca p/ a palavra-chave (best-effort). */
+	private function library_ids( string $keyword ): array {
+		if ( '' === $keyword ) {
+			return [];
+		}
+		$res = $this->list_library( [ 'search' => $keyword, 'per_page' => 50 ] );
+		if ( is_wp_error( $res ) ) {
+			return [];
+		}
+		return array_map( static fn( $i ) => (string) ( $i['id'] ?? '' ), $res['items'] );
+	}
+
+	/** Artigo criado depois da foto inicial, se a geração concluiu no servidor. */
+	private function find_new_article( string $keyword, array $before ): ?array {
+		if ( '' === $keyword ) {
+			return null;
+		}
+		$res = $this->list_library( [ 'search' => $keyword, 'per_page' => 50 ] );
+		if ( is_wp_error( $res ) ) {
+			return null;
+		}
+		foreach ( $res['items'] as $item ) {
+			$id = (string) ( $item['id'] ?? '' );
+			if ( '' !== $id && ! in_array( $id, $before, true ) ) {
+				$full = $this->get_article( $id );
+				return is_wp_error( $full ) ? self::normalize_article( $item ) : $full;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Falha ambígua: o servidor pode ter concluído (transporte, 502/503/
+	 * 504, resposta vazia ou idempotência ainda em andamento). Só nesses
+	 * casos repetir é cogitado — e sempre checando o estado antes.
+	 */
+	private function is_ambiguous_failure( WP_Error $err ): bool {
+		$status = (int) ( $err->get_error_data()['status'] ?? 0 );
+		if ( in_array( $status, [ 502, 503, 504 ], true ) ) {
+			return true;
+		}
+		if ( 409 === $status ) {
+			$code = (string) ( $err->get_error_data()['response']['error']['code'] ?? '' );
+			return 'idempotency_in_progress' === $code;
+		}
+		return 0 === $status;
 	}
 
 	public function analyze_topic( array $params ): array|WP_Error {
@@ -164,13 +249,33 @@ class Client {
 
 	/**
 	 * Callback: avisa o app que o artigo foi publicado neste WordPress.
-	 * POST /articles/{id}/wordpress { wp_post_id, wp_url, wp_status, site_url, scheduled_at }
+	 * POST /articles/{id}/wordpress no contrato do app
+	 * { wordpress_post_id, wordpress_post_url, status, site_url,
+	 *   published_at } + aliases wp_* (app aceita os dois conjuntos).
 	 */
 	public function wordpress_callback( string $id, array $payload ): array|WP_Error {
+		$post_id = (int) ( $payload['wordpress_post_id'] ?? $payload['wp_post_id'] ?? 0 );
+		$url     = (string) ( $payload['wordpress_post_url'] ?? $payload['wp_url'] ?? '' );
+		$status  = (string) ( $payload['status'] ?? $payload['wp_status'] ?? '' );
+		$when    = $payload['published_at'] ?? $payload['scheduled_at'] ?? null;
+		$body    = [
+			'wordpress_post_id'  => $post_id,
+			'wordpress_post_url' => $url,
+			'status'             => $status,
+			'wp_post_id'         => $post_id,
+			'wp_url'             => $url,
+			'wp_status'          => $status,
+			'site_url'           => $payload['site_url'] ?? home_url(),
+			'published_at'       => $when,
+			'scheduled_at'       => $when,
+		];
+		// Chave inclui status+hash: rascunho -> publicar não colide
+		// (mesma chave com corpo diferente viraria 409 no app).
+		$key = 'wp-pub-' . $id . '-' . $post_id . '-' . $status . '-' . substr( md5( (string) wp_json_encode( $body ) ), 0, 8 );
 		return $this->request( 'POST', '/articles/' . rawurlencode( $id ) . '/wordpress', [
-			'body'    => $payload,
+			'body'    => $body,
 			'timeout' => 20,
-			'headers' => [ 'Idempotency-Key' => 'wp-pub-' . $id . '-' . ( $payload['wp_post_id'] ?? '0' ) ],
+			'headers' => [ 'Idempotency-Key' => $key ],
 		] );
 	}
 
@@ -209,19 +314,45 @@ class Client {
 
 	/** POST /pages — gera página no app. 404/405 = fallback gerar artigo tipo página. */
 	public function generate_page( array $params ): array|WP_Error {
-		$res = $this->request( 'POST', '/pages', [
-			'body'             => $params,
-			'timeout'          => 180,
-			'headers'          => [ 'Idempotency-Key' => 'wp-page-' . wp_generate_uuid4() ],
-			'idempotent_retry' => true,
-		] );
+		$key  = 'wp-page-' . wp_generate_uuid4();
+		$page = null;
+		for ( $attempt = 0; $attempt < 3; $attempt++ ) {
+			if ( $attempt > 0 ) {
+				sleep( [ 3, 8 ][ $attempt - 1 ] );
+			}
+			$res = $this->request( 'POST', '/pages', [
+				'body'    => $params,
+				'timeout' => 180,
+				'headers' => [ 'Idempotency-Key' => $key ],
+			] );
+			if ( ! is_wp_error( $page ) || ! $this->is_ambiguous_failure( $page ) ) {
+				break;
+			}
+		}
 		return is_wp_error( $res ) ? $res : self::normalize_article( $res );
 	}
 
 	public function page_wordpress_callback( string $id, array $payload ): array|WP_Error {
+		$page_id = (int) ( $payload['wordpress_page_id'] ?? $payload['wordpress_post_id'] ?? $payload['wp_post_id'] ?? 0 );
+		$url     = (string) ( $payload['wordpress_page_url'] ?? $payload['wordpress_post_url'] ?? $payload['wp_url'] ?? '' );
+		$status  = (string) ( $payload['status'] ?? $payload['wp_status'] ?? '' );
+		$when    = $payload['published_at'] ?? $payload['scheduled_at'] ?? null;
+		$body    = [
+			'wordpress_page_id'  => $page_id,
+			'wordpress_page_url' => $url,
+			'status'             => $status,
+			'wp_post_id'         => $page_id,
+			'wp_url'             => $url,
+			'wp_status'          => $status,
+			'site_url'           => $payload['site_url'] ?? home_url(),
+			'published_at'       => $when,
+			'scheduled_at'       => $when,
+		];
+		$key = 'wp-page-pub-' . $id . '-' . $page_id . '-' . $status . '-' . substr( md5( (string) wp_json_encode( $body ) ), 0, 8 );
 		return $this->request( 'POST', '/pages/' . rawurlencode( $id ) . '/wordpress', [
-			'body'    => $payload,
+			'body'    => $body,
 			'timeout' => 20,
+			'headers' => [ 'Idempotency-Key' => $key ],
 		] );
 	}
 
@@ -366,6 +497,9 @@ class Client {
 		$a['tags']               = is_array( $tags ) ? array_values( array_map( 'strval', $tags ) ) : array_values( array_filter( array_map( 'trim', explode( ',', (string) $tags ) ) ) );
 		$a['featured_image_url'] = (string) ( $a['featured_image_url'] ?? $a['image_url'] ?? $a['cover_url'] ?? $a['cover_image_url'] ?? $a['og_image'] ?? '' );
 		$a['status']             = (string) ( $a['status'] ?? '' );
+		$a['wordpress_post_id']  = isset( $a['wordpress_post_id'] ) ? (int) $a['wordpress_post_id'] : null;
+		$a['wordpress_post_url'] = (string) ( $a['wordpress_post_url'] ?? '' );
+		$a['wordpress_status']   = (string) ( $a['wordpress_status'] ?? '' );
 		return $a;
 	}
 
@@ -431,8 +565,16 @@ class Client {
 			return new WP_Error( 'blogai_pro_api_error', is_string( $msg ) ? $msg : __( 'Erro na API.', 'blogai-pro' ), [ 'status' => $code, 'response' => $body ] );
 		}
 
-		if ( ! is_array( $body ) ) {
-			return [];
+		if ( ! is_array( $body ) || [] === $body ) {
+			// 2xx com corpo vazio/inválido: o servidor pode ter concluído
+			// e a resposta se perdido. Tratar como sucesso gerava artigo
+			// vazio e retry duplicado; vira erro ambíguo (502) p/ quem
+			// chama checar o estado antes de repetir.
+			if ( 'DELETE' === strtoupper( $method ) ) {
+				return [ 'ok' => true ];
+			}
+			Helpers::log( 'API empty response', [ 'endpoint' => $endpoint, 'status' => $code ] );
+			return new WP_Error( 'blogai_pro_empty_response', __( 'Resposta vazia da API; verifique a biblioteca antes de repetir.', 'blogai-pro' ), [ 'status' => 502 ] );
 		}
 
 		if ( array_key_exists( 'data', $body ) ) {
