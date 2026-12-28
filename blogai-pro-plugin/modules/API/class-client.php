@@ -103,6 +103,7 @@ class Client {
 			'body'    => $params,
 			'timeout' => 180,
 			'headers' => [ 'Idempotency-Key' => 'wp-gen-' . wp_generate_uuid4() ],
+			'idempotent_retry' => true,
 		] );
 	}
 
@@ -248,7 +249,10 @@ class Client {
 			'body'        => isset( $args['body'] ) ? wp_json_encode( $args['body'] ) : null,
 		];
 		$response = wp_remote_request( $url, $request_args );
-		for ( $attempt = 0; is_wp_error( $response ) && 'GET' === strtoupper( $method ) && $attempt < 3; $attempt++ ) {
+		// Retry só em GET ou POST idempotente (mesma Idempotency-Key):
+		// repetir não gera nem cobra duas vezes.
+		$can_retry = 'GET' === strtoupper( $method ) || ! empty( $args['idempotent_retry'] );
+		for ( $attempt = 0; is_wp_error( $response ) && $can_retry && $attempt < 3; $attempt++ ) {
 			$response = wp_remote_request( $url, $request_args );
 		}
 
