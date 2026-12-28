@@ -1,10 +1,22 @@
 <?php
 /**
- * Cliente HTTP oficial do BlogAI Pro.
+ * Cliente HTTP oficial do BlogAI Pro (v1.1.0).
  *
- * Todos os endpoints seguem docs/api/openapi.yaml (fonte de verdade).
- * Autenticação: Authorization: Bearer <token>.
- * Envelope de resposta padrão: { data, error, meta }.
+ * Contrato esperado da API do app (ver docs/api-contract.md):
+ *   GET    /dashboard                          plano, créditos, contagens, tráfego
+ *   GET    /articles, GET /articles/{id}
+ *   POST   /articles                           gerar (Idempotency-Key)
+ *   PATCH  /articles/{id}                      editar
+ *   POST   /articles/{id}/duplicate            duplicar
+ *   DELETE /articles/{id}
+ *   POST   /articles/{id}/wordpress            callback de publicação no WP
+ *   GET    /pages, POST /pages                 páginas (listar/gerar)
+ *   GET    /seo/performance?site_url=          desempenho (Search Console)
+ *   GET/POST /scheduling, DELETE /scheduling/{id}
+ *
+ * Cliente tolerante: endpoint ainda ausente (404/405) vira WP_Error com
+ * data['status'] e quem chama aplica fallback local honesto, sem fatal.
+ * Autenticação: Authorization: Bearer <API key>. Envelope: { data, error, meta }.
  *
  * @package BlogAI_Pro
  */
@@ -28,36 +40,22 @@ class Client {
 		);
 	}
 
-	// =====================================================================
-	// AUTH  (docs/api/openapi.yaml → /api/v1/auth/me)
-	// Observação: a API oficial NÃO expõe /auth/login com e-mail e senha.
-	// Autenticação é feita via Bearer token emitido pelo BlogAI Pro
-	// (usuário cola o token no plugin — igual ao padrão do WP.com/Jetpack).
-	// =====================================================================
-
-	/**
-	 * Valida o token atual chamando GET /api/v1/auth/me.
-	 */
 	public function auth_me( ?string $token = null ): array|WP_Error {
 		return $this->get( '/auth/me', [], $token );
 	}
 
-	/**
-	 * Refresh de token — endpoint ainda não documentado na API oficial.
-	 * Deixado como stub para futura integração (docs/api/openapi.yaml
-	 * hoje só descreve o Bearer; Fase 3 introduzirá api_keys).
-	 */
 	public function refresh_token( string $refresh_token ): array|WP_Error {
-		return new WP_Error( 'blogai_pro_not_implemented', __( 'Refresh de token não disponível na API oficial ainda.', 'blogai-pro' ) );
+		unset( $refresh_token );
+		return new WP_Error( 'blogai_pro_not_implemented', __( 'Refresh de token não disponível na API oficial ainda.', 'blogai-pro' ), [ 'status' => 501 ] );
 	}
 
 	public function logout( string $token ): bool {
-		// Sem endpoint dedicado — logout é local (descarta o token).
+		unset( $token ); // Sem endpoint dedicado — logout é local.
 		return true;
 	}
 
 	// =====================================================================
-	// PROFILE / CREDITS
+	// DASHBOARD / PROFILE / CREDITS
 	// =====================================================================
 
 	public function get_profile(): array|WP_Error {
@@ -68,24 +66,59 @@ class Client {
 		return $this->get( '/credits' );
 	}
 
-	// Compat alias — o dashboard consome "account" (composição de profile + credits).
-	public function get_account(): array|WP_Error {
+	/**
+	 * GET /dashboard; se o app ainda não expõe, compõe de profile+credits
+	 * (+ contagem da biblioteca) e marca traffic como null (honesto:
+	 * sem fonte de tráfego conectada, não inventa número).
+	 */
+	public function get_dashboard(): array|WP_Error {
+		$res = $this->get( '/dashboard', [ 'site_url' => home_url() ] );
+		if ( ! is_wp_error( $res ) ) {
+			return $this->normalize_dashboard( $res );
+		}
+		if ( ! $this->is_missing_endpoint( $res ) ) {
+			return $res;
+		}
 		$profile = $this->get_profile();
+		if ( is_wp_error( $profile ) ) {
+			return $profile;
+		}
 		$credits = $this->get_credits();
-		if ( is_wp_error( $profile ) ) return $profile;
-		if ( is_wp_error( $credits ) ) return $credits;
+		$library = $this->list_library( [ 'per_page' => 1 ] );
 		return [
 			'plan'               => $profile['plan'] ?? '—',
-			'credits'            => (int) ( $credits['credits'] ?? $credits['balance'] ?? $profile['credits'] ?? 0 ),
-			'credits_used'       => (int) ( $credits['used'] ?? 0 ),
-			'articles_generated' => (int) ( $profile['articles_generated'] ?? 0 ),
+			'credits'            => is_wp_error( $credits ) ? (int) ( $profile['credits'] ?? 0 ) : (int) ( $credits['credits'] ?? $credits['balance'] ?? $profile['credits'] ?? 0 ),
+			'credits_used'       => is_wp_error( $credits ) ? 0 : (int) ( $credits['used'] ?? $credits['credits_used'] ?? 0 ),
+			'articles_generated' => (int) ( $profile['articles_generated'] ?? ( is_wp_error( $library ) ? 0 : $library['total'] ) ),
 			'articles_published' => (int) ( $profile['articles_published'] ?? 0 ),
 			'renews_at'          => $profile['renews_at'] ?? null,
+			'traffic'            => null,
+			'source'             => 'composed',
+		];
+	}
+
+	/** Compat: dashboard antigo consome "account". */
+	public function get_account(): array|WP_Error {
+		return $this->get_dashboard();
+	}
+
+	private function normalize_dashboard( array $res ): array {
+		$d       = isset( $res['dashboard'] ) && is_array( $res['dashboard'] ) ? $res['dashboard'] : $res;
+		$traffic = $d['traffic'] ?? null;
+		return [
+			'plan'               => $d['plan'] ?? $d['profile']['plan'] ?? '—',
+			'credits'            => (int) ( $d['credits'] ?? $d['credits_balance'] ?? $d['balance'] ?? 0 ),
+			'credits_used'       => (int) ( $d['credits_used'] ?? $d['used'] ?? 0 ),
+			'articles_generated' => (int) ( $d['articles_generated'] ?? $d['articles_total'] ?? $d['total_articles'] ?? 0 ),
+			'articles_published' => (int) ( $d['articles_published'] ?? $d['published_articles'] ?? 0 ),
+			'renews_at'          => $d['renews_at'] ?? null,
+			'traffic'            => is_array( $traffic ) ? $traffic : null,
+			'source'             => 'api',
 		];
 	}
 
 	// =====================================================================
-	// ARTICLES  (/api/v1/articles*)
+	// ARTICLES
 	// =====================================================================
 
 	public function list_articles( array $args = [] ): array|WP_Error {
@@ -93,18 +126,20 @@ class Client {
 	}
 
 	public function get_article( string $id ): array|WP_Error {
-		return $this->get( '/articles/' . rawurlencode( $id ) );
+		$res = $this->get( '/articles/' . rawurlencode( $id ) );
+		return is_wp_error( $res ) ? $res : self::normalize_article( $res );
 	}
 
 	public function generate_article( array $params ): array|WP_Error {
-		// Geração com IA pode passar de 60s: timeout maior + idempotência
-		// para um retry não gerar (nem cobrar) duas vezes.
-		return $this->request( 'POST', '/articles', [
-			'body'    => $params,
-			'timeout' => 180,
-			'headers' => [ 'Idempotency-Key' => 'wp-gen-' . wp_generate_uuid4() ],
+		$key = (string) ( $params['_idempotency_key'] ?? 'wp-gen-' . wp_generate_uuid4() );
+		unset( $params['_idempotency_key'] );
+		$res = $this->request( 'POST', '/articles', [
+			'body'             => $params,
+			'timeout'          => 180,
+			'headers'          => [ 'Idempotency-Key' => $key ],
 			'idempotent_retry' => true,
 		] );
+		return is_wp_error( $res ) ? $res : self::normalize_article( $res );
 	}
 
 	public function analyze_topic( array $params ): array|WP_Error {
@@ -115,37 +150,91 @@ class Client {
 		return $this->request( 'DELETE', '/articles/' . rawurlencode( $id ) );
 	}
 
+	/** PATCH /articles/{id} — 404/405 = endpoint ausente (fallback local). */
 	public function update_article( string $id, array $data ): array|WP_Error {
-		return $this->request( 'PATCH', '/articles/' . rawurlencode( $id ), [ 'body' => $data ] );
+		$res = $this->request( 'PATCH', '/articles/' . rawurlencode( $id ), [ 'body' => $data ] );
+		return is_wp_error( $res ) ? $res : self::normalize_article( $res );
+	}
+
+	/** POST /articles/{id}/duplicate — 404/405 = endpoint ausente. */
+	public function duplicate_article( string $id ): array|WP_Error {
+		$res = $this->post( '/articles/' . rawurlencode( $id ) . '/duplicate' );
+		return is_wp_error( $res ) ? $res : self::normalize_article( $res );
+	}
+
+	/**
+	 * Callback: avisa o app que o artigo foi publicado neste WordPress.
+	 * POST /articles/{id}/wordpress { wp_post_id, wp_url, wp_status, site_url, scheduled_at }
+	 */
+	public function wordpress_callback( string $id, array $payload ): array|WP_Error {
+		return $this->request( 'POST', '/articles/' . rawurlencode( $id ) . '/wordpress', [
+			'body'    => $payload,
+			'timeout' => 20,
+			'headers' => [ 'Idempotency-Key' => 'wp-pub-' . $id . '-' . ( $payload['wp_post_id'] ?? '0' ) ],
+		] );
 	}
 
 	public function publish_article( string $id, array $params = [] ): array|WP_Error {
-		return $this->post( '/articles/' . rawurlencode( $id ) . '/publish', $params );
+		return $this->wordpress_callback( $id, $params );
 	}
 
-	// Compat com o mock antigo.
 	public function list_library( array $args = [] ): array|WP_Error {
 		$res = $this->list_articles( $args );
-		if ( is_wp_error( $res ) ) return $res;
-		$items = $res['items'] ?? $res['data'] ?? array_values( array_filter( $res, 'is_array' ) );
-		if ( isset( $items['meta'] ) ) unset( $items['meta'] );
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		$items = self::normalize_list( $res );
 		return [
-			'items' => array_values( (array) $items ),
-			'total' => (int) ( $res['total'] ?? $res['meta']['pagination']['total'] ?? count( (array) $items ) ),
+			'items' => array_map( [ self::class, 'normalize_article' ], $items ),
+			'total' => (int) ( $res['meta']['pagination']['total'] ?? $res['total'] ?? count( $items ) ),
 		];
 	}
 
-	public function duplicate_article( string $id ): array|WP_Error {
-		// Endpoint ainda não documentado — aguardando futura integração.
-		return new WP_Error( 'blogai_pro_not_implemented', __( 'Duplicação de artigos aguardando endpoint oficial.', 'blogai-pro' ) );
+	// =====================================================================
+	// PAGES
+	// =====================================================================
+
+	/** GET /pages — 404/405 = app ainda sem páginas (fallback: WP nativo). */
+	public function list_pages( array $args = [] ): array|WP_Error {
+		$res = $this->get( '/pages', $args );
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		$items = self::normalize_list( $res );
+		return [
+			'items' => array_map( [ self::class, 'normalize_article' ], $items ),
+			'total' => (int) ( $res['meta']['pagination']['total'] ?? $res['total'] ?? count( $items ) ),
+		];
+	}
+
+	/** POST /pages — gera página no app. 404/405 = fallback gerar artigo tipo página. */
+	public function generate_page( array $params ): array|WP_Error {
+		$res = $this->request( 'POST', '/pages', [
+			'body'             => $params,
+			'timeout'          => 180,
+			'headers'          => [ 'Idempotency-Key' => 'wp-page-' . wp_generate_uuid4() ],
+			'idempotent_retry' => true,
+		] );
+		return is_wp_error( $res ) ? $res : self::normalize_article( $res );
+	}
+
+	public function page_wordpress_callback( string $id, array $payload ): array|WP_Error {
+		return $this->request( 'POST', '/pages/' . rawurlencode( $id ) . '/wordpress', [
+			'body'    => $payload,
+			'timeout' => 20,
+		] );
 	}
 
 	// =====================================================================
-	// SCHEDULING  (/api/v1/scheduled-posts*)
+	// SCHEDULING
 	// =====================================================================
 
 	public function list_scheduled(): array|WP_Error {
-		return $this->get( '/scheduling' );
+		$res = $this->get( '/scheduling' );
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		return [ 'items' => self::normalize_list( $res ) ];
 	}
 
 	public function schedule_post( array $params ): array|WP_Error {
@@ -165,15 +254,37 @@ class Client {
 	}
 
 	// =====================================================================
-	// SEO  (/api/v1/seo/performance)
+	// SEO PERFORMANCE
 	// =====================================================================
 
+	/**
+	 * GET /seo/performance?site_url= — se ausente, cai para /seo/status
+	 * (propriedades conectadas) e devolve estado honesto sem métricas.
+	 */
 	public function seo_performance( array $args = [] ): array|WP_Error {
-		return $this->get( '/seo/status', $args );
+		$args = array_merge( [ 'site_url' => home_url() ], $args );
+		$res  = $this->get( '/seo/performance', $args );
+		if ( ! is_wp_error( $res ) ) {
+			return $res;
+		}
+		if ( ! $this->is_missing_endpoint( $res ) ) {
+			return $res;
+		}
+		$status = $this->get( '/seo/status' );
+		if ( is_wp_error( $status ) ) {
+			return $status;
+		}
+		return [
+			'connected'            => (int) ( $status['connected_properties'] ?? 0 ) > 0,
+			'connected_properties' => (int) ( $status['connected_properties'] ?? 0 ),
+			'properties'           => $status['properties'] ?? [],
+			'metrics'              => null,
+			'note'                 => 'endpoint_performance_ausente',
+		];
 	}
 
 	// =====================================================================
-	// PAYMENTS  (/api/v1/payments*)
+	// PAYMENTS / BLOGGER (compat)
 	// =====================================================================
 
 	public function create_pix( array $params ): array|WP_Error {
@@ -187,10 +298,6 @@ class Client {
 	public function payments_overview(): array|WP_Error {
 		return $this->get( '/subscriptions/current' );
 	}
-
-	// =====================================================================
-	// PUBLISHING PROVIDERS (Blogger — documentado)
-	// =====================================================================
 
 	public function blogger_status(): array|WP_Error {
 		return $this->get( '/blogger/status' );
@@ -213,6 +320,56 @@ class Client {
 	}
 
 	// =====================================================================
+	// Normalização
+	// =====================================================================
+
+	public function is_missing_endpoint( WP_Error $err ): bool {
+		$status = (int) ( $err->get_error_data()['status'] ?? 0 );
+		return in_array( $status, [ 404, 405, 501 ], true );
+	}
+
+	/** Extrai a lista de qualquer envelope conhecido, sem vazar 'meta' como item. */
+	public static function normalize_list( array $res ): array {
+		foreach ( [ 'items', 'articles', 'pages', 'scheduled', 'results' ] as $key ) {
+			if ( isset( $res[ $key ] ) && is_array( $res[ $key ] ) ) {
+				return array_values( array_filter( $res[ $key ], 'is_array' ) );
+			}
+		}
+		$numeric = [];
+		foreach ( $res as $k => $v ) {
+			if ( is_int( $k ) && is_array( $v ) ) {
+				$numeric[] = $v;
+			}
+		}
+		return $numeric;
+	}
+
+	/** Desembrulha {article}/{page} e uniformiza nomes de campo. */
+	public static function normalize_article( array $res ): array {
+		$a = $res;
+		foreach ( [ 'article', 'page', 'item' ] as $key ) {
+			if ( isset( $res[ $key ] ) && is_array( $res[ $key ] ) ) {
+				$a = $res[ $key ];
+				break;
+			}
+		}
+		$a['id']                 = (string) ( $a['id'] ?? '' );
+		$a['title']              = (string) ( $a['title'] ?? '' );
+		$a['content']            = (string) ( $a['content'] ?? $a['body'] ?? $a['html'] ?? '' );
+		$a['excerpt']            = (string) ( $a['excerpt'] ?? $a['meta_description'] ?? $a['seo_description'] ?? '' );
+		$a['meta_description']   = (string) ( $a['meta_description'] ?? $a['seo_description'] ?? $a['excerpt'] ?? '' );
+		$a['meta_title']         = (string) ( $a['meta_title'] ?? $a['seo_title'] ?? $a['title'] ?? '' );
+		$a['slug']               = (string) ( $a['slug'] ?? '' );
+		$a['keyword']            = (string) ( $a['keyword'] ?? $a['focus_keyword'] ?? '' );
+		$a['category']           = is_array( $a['category'] ?? null ) ? (string) ( $a['category']['name'] ?? '' ) : (string) ( $a['category'] ?? '' );
+		$tags                    = $a['tags'] ?? $a['secondary_keywords'] ?? $a['secondaryKeywords'] ?? [];
+		$a['tags']               = is_array( $tags ) ? array_values( array_map( 'strval', $tags ) ) : array_values( array_filter( array_map( 'trim', explode( ',', (string) $tags ) ) ) );
+		$a['featured_image_url'] = (string) ( $a['featured_image_url'] ?? $a['image_url'] ?? $a['cover_url'] ?? $a['cover_image_url'] ?? $a['og_image'] ?? '' );
+		$a['status']             = (string) ( $a['status'] ?? '' );
+		return $a;
+	}
+
+	// =====================================================================
 	// HTTP baixo nível
 	// =====================================================================
 
@@ -232,10 +389,10 @@ class Client {
 		$auth = $token ?? (string) get_option( 'blogai_pro_auth_token', '' );
 
 		$headers = array_merge( [
-			'Accept'          => 'application/json',
-			'Content-Type'    => 'application/json',
-			'X-Plugin'        => 'blogai-pro-wp/' . BLOGAI_PRO_VERSION,
-			'X-Plugin-Site'   => home_url(),
+			'Accept'        => 'application/json',
+			'Content-Type'  => 'application/json',
+			'X-Plugin'      => 'blogai-pro-wp/' . BLOGAI_PRO_VERSION,
+			'X-Plugin-Site' => home_url(),
 		], (array) ( $args['headers'] ?? [] ) );
 		if ( $auth ) {
 			$headers['Authorization'] = 'Bearer ' . $auth;
@@ -248,9 +405,7 @@ class Client {
 			'headers'     => $headers,
 			'body'        => isset( $args['body'] ) ? wp_json_encode( $args['body'] ) : null,
 		];
-		$response = wp_remote_request( $url, $request_args );
-		// Retry só em GET ou POST idempotente (mesma Idempotency-Key):
-		// repetir não gera nem cobra duas vezes.
+		$response  = wp_remote_request( $url, $request_args );
 		$can_retry = 'GET' === strtoupper( $method ) || ! empty( $args['idempotent_retry'] );
 		for ( $attempt = 0; is_wp_error( $response ) && $can_retry && $attempt < 3; $attempt++ ) {
 			$response = wp_remote_request( $url, $request_args );
@@ -258,29 +413,28 @@ class Client {
 
 		if ( is_wp_error( $response ) ) {
 			Helpers::log( 'API request error', [ 'endpoint' => $endpoint, 'error' => $response->get_error_message() ] );
-			return $response;
+			return new WP_Error( $response->get_error_code(), $response->get_error_message(), [ 'status' => 502 ] );
 		}
 
 		$code = (int) wp_remote_retrieve_response_code( $response );
-		$raw  = wp_remote_retrieve_body( $response );
-		$body = json_decode( $raw, true );
+		$body = json_decode( wp_remote_retrieve_body( $response ), true );
 
-		if ( $code === 401 ) {
-			// Token inválido/expirado — limpa credenciais para forçar novo login.
+		if ( 401 === $code ) {
 			delete_option( 'blogai_pro_auth_token' );
 			return new WP_Error( 'blogai_pro_unauthorized', __( 'Sessão expirada. Faça login novamente.', 'blogai-pro' ), [ 'status' => 401 ] );
 		}
 
 		if ( $code >= 400 ) {
-			$msg = is_array( $body ) ? ( $body['error']['message'] ?? $body['message'] ?? __( 'Erro na API.', 'blogai-pro' ) ) : __( 'Erro na API.', 'blogai-pro' );
-			return new WP_Error( 'blogai_pro_api_error', $msg, [ 'status' => $code, 'response' => $body ] );
+			$msg = is_array( $body )
+				? ( $body['error']['message'] ?? $body['message'] ?? __( 'Erro na API.', 'blogai-pro' ) )
+				: __( 'Erro na API.', 'blogai-pro' );
+			return new WP_Error( 'blogai_pro_api_error', is_string( $msg ) ? $msg : __( 'Erro na API.', 'blogai-pro' ), [ 'status' => $code, 'response' => $body ] );
 		}
 
 		if ( ! is_array( $body ) ) {
 			return [];
 		}
 
-		// Envelope oficial: { data, meta, error } — desempacota "data" quando presente.
 		if ( array_key_exists( 'data', $body ) ) {
 			$data = is_array( $body['data'] ) ? $body['data'] : [ 'value' => $body['data'] ];
 			if ( isset( $body['meta'] ) ) {

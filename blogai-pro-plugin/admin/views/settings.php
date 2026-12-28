@@ -1,9 +1,10 @@
 <?php
 if ( ! defined( 'ABSPATH' ) ) { exit; }
-$settings = get_option( 'blogai_pro_settings', [] );
+$settings = (array) get_option( 'blogai_pro_settings', [] );
 ?>
 <div class="wrap blogai-pro-wrap">
 	<h1><?php esc_html_e( 'Configurações', 'blogai-pro' ); ?></h1>
+	<p class="blogai-pro-muted"><?php esc_html_e( 'Estas opções são aplicadas ao publicar pelo Gerador e pela Biblioteca: status padrão, categoria padrão, imagem destacada automática e integração SEO.', 'blogai-pro' ); ?></p>
 
 	<form method="post" action="options.php" class="blogai-pro-card blogai-pro-form">
 		<?php settings_fields( 'blogai_pro_settings_group' ); ?>
@@ -42,7 +43,7 @@ $settings = get_option( 'blogai_pro_settings', [] );
 		</label>
 
 		<label class="blogai-pro-form__inline">
-			<input type="checkbox" name="blogai_pro_settings[auto_featured]" value="1" <?php checked( ! empty( $settings['auto_featured'] ) ); ?> />
+			<input type="checkbox" name="blogai_pro_settings[auto_featured]" value="1" <?php checked( ! isset( $settings['auto_featured'] ) || ! empty( $settings['auto_featured'] ) ); ?> />
 			<span><?php esc_html_e( 'Definir imagem destacada automaticamente', 'blogai-pro' ); ?></span>
 		</label>
 

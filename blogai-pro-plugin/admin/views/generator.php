@@ -1,5 +1,8 @@
 <?php
+/** @var array $settings */
 if ( ! defined( 'ABSPATH' ) ) { exit; }
+$settings = is_array( $settings ?? null ) ? $settings : [];
+$categories = get_categories( [ 'hide_empty' => false ] );
 ?>
 <div class="wrap blogai-pro-wrap">
 	<h1><?php esc_html_e( 'Gerador de Artigos', 'blogai-pro' ); ?></h1>
@@ -8,7 +11,11 @@ if ( ! defined( 'ABSPATH' ) ) { exit; }
 		<form id="blogai-pro-generator-form" class="blogai-pro-card blogai-pro-form">
 			<label>
 				<span><?php esc_html_e( 'Tópico ou título', 'blogai-pro' ); ?></span>
-				<input type="text" name="topic" required />
+				<input type="text" name="topic" required maxlength="120" />
+			</label>
+			<label>
+				<span><?php esc_html_e( 'Palavra-chave (SEO)', 'blogai-pro' ); ?></span>
+				<input type="text" name="keyword" maxlength="120" placeholder="<?php esc_attr_e( 'Igual ao tópico se ficar vazio', 'blogai-pro' ); ?>" />
 			</label>
 			<label>
 				<span><?php esc_html_e( 'Tom de voz', 'blogai-pro' ); ?></span>
@@ -34,9 +41,39 @@ if ( ! defined( 'ABSPATH' ) ) { exit; }
 					<option value="long"><?php esc_html_e( 'Longo', 'blogai-pro' ); ?></option>
 				</select>
 			</label>
+			<label>
+				<span><?php esc_html_e( 'Categoria', 'blogai-pro' ); ?></span>
+				<select name="category">
+					<option value=""><?php esc_html_e( '— Padrão das configurações —', 'blogai-pro' ); ?></option>
+					<?php foreach ( $categories as $cat ) : ?>
+						<option value="<?php echo esc_attr( $cat->name ); ?>" <?php selected( (int) ( $settings['default_category'] ?? 0 ), $cat->term_id ); ?>><?php echo esc_html( $cat->name ); ?></option>
+					<?php endforeach; ?>
+				</select>
+			</label>
+			<label>
+				<span><?php esc_html_e( 'Tags (separadas por vírgula)', 'blogai-pro' ); ?></span>
+				<input type="text" name="tags" placeholder="wordpress, seo, blog" />
+			</label>
+			<label>
+				<span><?php esc_html_e( 'Slug (URL)', 'blogai-pro' ); ?></span>
+				<input type="text" name="slug" placeholder="meu-artigo" />
+			</label>
+			<label>
+				<span><?php esc_html_e( 'Meta descrição (SEO)', 'blogai-pro' ); ?></span>
+				<textarea name="meta_description" rows="2" maxlength="260"></textarea>
+			</label>
+			<label>
+				<span><?php esc_html_e( 'Imagem destacada (URL)', 'blogai-pro' ); ?></span>
+				<input type="url" name="featured_image_url" placeholder="https://…" />
+			</label>
+			<label class="blogai-pro-form__inline">
+				<input type="checkbox" name="include_images" value="1" />
+				<span><?php esc_html_e( 'Gerar imagens com IA (consome créditos do plano)', 'blogai-pro' ); ?></span>
+			</label>
 			<button type="submit" class="button button-primary button-hero">
 				<?php esc_html_e( 'Gerar artigo', 'blogai-pro' ); ?>
 			</button>
+			<p class="blogai-pro-form__message" role="status" aria-live="polite"></p>
 		</form>
 
 		<div class="blogai-pro-card">
@@ -48,8 +85,12 @@ if ( ! defined( 'ABSPATH' ) ) { exit; }
 			<div id="blogai-pro-preview-actions" class="blogai-pro-actions" hidden>
 				<button type="button" class="button" data-action="draft"><?php esc_html_e( 'Salvar como rascunho', 'blogai-pro' ); ?></button>
 				<button type="button" class="button button-primary" data-action="publish"><?php esc_html_e( 'Publicar agora', 'blogai-pro' ); ?></button>
-				<button type="button" class="button" data-action="schedule"><?php esc_html_e( 'Agendar', 'blogai-pro' ); ?></button>
+				<label class="blogai-pro-schedule-inline">
+					<input type="datetime-local" id="blogai-pro-schedule-at" />
+					<button type="button" class="button" data-action="schedule"><?php esc_html_e( 'Agendar', 'blogai-pro' ); ?></button>
+				</label>
 			</div>
+			<p id="blogai-pro-preview-message" class="blogai-pro-form__message" role="status" aria-live="polite"></p>
 		</div>
 	</div>
 </div>
