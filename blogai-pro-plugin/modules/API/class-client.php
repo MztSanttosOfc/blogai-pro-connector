@@ -76,7 +76,7 @@ class Client {
 		if ( is_wp_error( $credits ) ) return $credits;
 		return [
 			'plan'               => $profile['plan'] ?? '—',
-			'credits'            => (int) ( $credits['balance'] ?? 0 ),
+			'credits'            => (int) ( $credits['credits'] ?? $credits['balance'] ?? $profile['credits'] ?? 0 ),
 			'credits_used'       => (int) ( $credits['used'] ?? 0 ),
 			'articles_generated' => (int) ( $profile['articles_generated'] ?? 0 ),
 			'articles_published' => (int) ( $profile['articles_published'] ?? 0 ),
@@ -120,9 +120,11 @@ class Client {
 	public function list_library( array $args = [] ): array|WP_Error {
 		$res = $this->list_articles( $args );
 		if ( is_wp_error( $res ) ) return $res;
+		$items = $res['items'] ?? $res['data'] ?? array_values( array_filter( $res, 'is_array' ) );
+		if ( isset( $items['meta'] ) ) unset( $items['meta'] );
 		return [
-			'items' => $res['items'] ?? $res['data'] ?? [],
-			'total' => (int) ( $res['total'] ?? $res['meta']['total'] ?? 0 ),
+			'items' => array_values( (array) $items ),
+			'total' => (int) ( $res['total'] ?? $res['meta']['pagination']['total'] ?? count( (array) $items ) ),
 		];
 	}
 
@@ -136,23 +138,23 @@ class Client {
 	// =====================================================================
 
 	public function list_scheduled(): array|WP_Error {
-		return $this->get( '/scheduled-posts' );
+		return $this->get( '/scheduling' );
 	}
 
 	public function schedule_post( array $params ): array|WP_Error {
-		return $this->post( '/scheduled-posts', $params );
+		return $this->post( '/scheduling', $params );
 	}
 
 	public function reschedule_post( string $id, array $params ): array|WP_Error {
-		return $this->request( 'PATCH', '/scheduled-posts/' . rawurlencode( $id ), [ 'body' => $params ] );
+		return $this->request( 'PATCH', '/scheduling/' . rawurlencode( $id ), [ 'body' => $params ] );
 	}
 
 	public function cancel_scheduled( string $id ): array|WP_Error {
-		return $this->request( 'DELETE', '/scheduled-posts/' . rawurlencode( $id ) );
+		return $this->request( 'DELETE', '/scheduling/' . rawurlencode( $id ) );
 	}
 
 	public function scheduled_logs( string $id ): array|WP_Error {
-		return $this->get( '/scheduled-posts/' . rawurlencode( $id ) . '/logs' );
+		return $this->get( '/scheduling/' . rawurlencode( $id ) . '/logs' );
 	}
 
 	// =====================================================================
@@ -160,7 +162,7 @@ class Client {
 	// =====================================================================
 
 	public function seo_performance( array $args = [] ): array|WP_Error {
-		return $this->get( '/seo/performance', $args );
+		return $this->get( '/seo/status', $args );
 	}
 
 	// =====================================================================
@@ -168,7 +170,7 @@ class Client {
 	// =====================================================================
 
 	public function create_pix( array $params ): array|WP_Error {
-		return $this->post( '/payments/pix', $params );
+		return $this->post( '/payments/checkout', $params );
 	}
 
 	public function payment_status( string $id ): array|WP_Error {
@@ -176,7 +178,7 @@ class Client {
 	}
 
 	public function payments_overview(): array|WP_Error {
-		return $this->get( '/payments/overview' );
+		return $this->get( '/subscriptions/current' );
 	}
 
 	// =====================================================================
@@ -232,12 +234,17 @@ class Client {
 			$headers['Authorization'] = 'Bearer ' . $auth;
 		}
 
-		$response = wp_remote_request( $url, [
-			'method'  => strtoupper( $method ),
-			'timeout' => 30,
-			'headers' => $headers,
-			'body'    => isset( $args['body'] ) ? wp_json_encode( $args['body'] ) : null,
-		] );
+		$request_args = [
+			'method'      => strtoupper( $method ),
+			'timeout'     => 60,
+			'httpversion' => '1.1',
+			'headers'     => $headers,
+			'body'        => isset( $args['body'] ) ? wp_json_encode( $args['body'] ) : null,
+		];
+		$response = wp_remote_request( $url, $request_args );
+		for ( $attempt = 0; is_wp_error( $response ) && 'GET' === strtoupper( $method ) && $attempt < 3; $attempt++ ) {
+			$response = wp_remote_request( $url, $request_args );
+		}
 
 		if ( is_wp_error( $response ) ) {
 			Helpers::log( 'API request error', [ 'endpoint' => $endpoint, 'error' => $response->get_error_message() ] );

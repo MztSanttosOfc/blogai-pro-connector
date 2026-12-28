@@ -10,7 +10,7 @@ if ( ! defined( 'ABSPATH' ) ) { exit; }
 		</div>
 		<h1><?php esc_html_e( 'Conectar sua conta BlogAI Pro', 'blogai-pro' ); ?></h1>
 		<p class="blogai-pro-muted">
-			<?php esc_html_e( 'Cole o API Token gerado em monzart.com.br → Conta → API Tokens. Login por e-mail e senha ainda não está disponível na API oficial.', 'blogai-pro' ); ?>
+			<?php esc_html_e( 'Cole o API Token gerado em app.monzart.com.br → Conta → API Keys. Login por e-mail e senha ainda não está disponível na API oficial.', 'blogai-pro' ); ?>
 		</p>
 
 		<form id="blogai-pro-login-form" class="blogai-pro-form">

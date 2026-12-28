@@ -132,11 +132,16 @@ class REST_Controller {
 	}
 
 	public function publish_article( WP_REST_Request $r ): WP_REST_Response {
-		$params = [
-			'provider' => sanitize_text_field( (string) $r->get_param( 'provider' ) ?: 'wordpress' ),
-			'status'   => sanitize_text_field( (string) $r->get_param( 'status' ) ?: 'draft' ),
-		];
-		return $this->respond( $this->api->publish_article( (string) $r['id'], $params ) );
+		$article = $this->api->get_article( (string) $r['id'] );
+		if ( is_wp_error( $article ) ) return $this->respond( $article );
+		$status = sanitize_text_field( (string) $r->get_param( 'status' ) ?: 'draft' );
+		$opts = [ 'status' => $status, 'tags' => (array) ( $article['tags'] ?? [] ) ];
+		if ( 'future' === $status ) $opts['publish_at'] = sanitize_text_field( (string) ( $r->get_param( 'publish_at' ) ?: $r->get_param( 'scheduled_at' ) ) );
+		$article['excerpt'] = $article['meta_description'] ?? '';
+		$article['seo'] = [ 'title' => $article['title'] ?? '', 'description' => $article['meta_description'] ?? '', 'slug' => sanitize_title( $article['keyword'] ?? $article['title'] ?? '' ) ];
+		$post_id = ( new \BlogAI_Pro\Modules\Publisher\Publisher() )->publish( $article, $opts );
+		if ( is_wp_error( $post_id ) ) return $this->respond( $post_id );
+		return rest_ensure_response( [ 'ok' => true, 'post_id' => $post_id, 'status' => get_post_status( $post_id ), 'edit_url' => get_edit_post_link( $post_id, 'raw' ) ] );
 	}
 
 	// -----------------------------------------------------------------
@@ -147,8 +152,7 @@ class REST_Controller {
 	public function scheduled_create( WP_REST_Request $r ): WP_REST_Response {
 		$params = [
 			'article_id' => sanitize_text_field( (string) $r->get_param( 'article_id' ) ),
-			'publish_at' => sanitize_text_field( (string) $r->get_param( 'publish_at' ) ),
-			'provider'   => sanitize_text_field( (string) $r->get_param( 'provider' ) ?: 'wordpress' ),
+			'scheduled_at' => sanitize_text_field( (string) ( $r->get_param( 'scheduled_at' ) ?: $r->get_param( 'publish_at' ) ) ),
 		];
 		return $this->respond( $this->api->schedule_post( $params ) );
 	}

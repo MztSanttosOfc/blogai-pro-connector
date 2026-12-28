@@ -1,13 +1,13 @@
 <?php
 /**
  * Plugin Name:       BlogAI Pro
- * Plugin URI:        https://monzart.com.br
+ * Plugin URI:        https://app.monzart.com.br
  * Description:       Plugin oficial do BlogAI Pro para WordPress. Gere, gerencie e publique artigos com IA diretamente do seu painel.
  * Version:           1.0.0
  * Requires at least: 6.0
  * Requires PHP:      8.0
  * Author:            BlogAI Pro
- * Author URI:        https://monzart.com.br
+ * Author URI:        https://app.monzart.com.br
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       blogai-pro
@@ -28,7 +28,7 @@ define( 'BLOGAI_PRO_FILE', __FILE__ );
 define( 'BLOGAI_PRO_PATH', plugin_dir_path( __FILE__ ) );
 define( 'BLOGAI_PRO_URL', plugin_dir_url( __FILE__ ) );
 define( 'BLOGAI_PRO_BASENAME', plugin_basename( __FILE__ ) );
-define( 'BLOGAI_PRO_API_BASE_URL', 'https://monzart.com.br/api/v1' );
+define( 'BLOGAI_PRO_API_BASE_URL', 'https://app.monzart.com.br/api/v1' );
 define( 'BLOGAI_PRO_MIN_PHP', '8.0' );
 define( 'BLOGAI_PRO_MIN_WP', '6.0' );
 
