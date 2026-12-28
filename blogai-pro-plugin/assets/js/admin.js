@@ -1,4 +1,4 @@
-/* BlogAI Pro — admin scripts (fase 1: consome REST interno, que ainda retorna mocks). */
+/* BlogAI Pro — admin scripts (consome a REST interna do plugin, ligada à API oficial). */
 (function () {
 	'use strict';
 	const { restUrl, nonce, i18n } = window.BlogAIPro || {};

@@ -3,7 +3,7 @@
  * Plugin Name:       BlogAI Pro
  * Plugin URI:        https://app.monzart.com.br
  * Description:       Plugin oficial do BlogAI Pro para WordPress. Gere, gerencie e publique artigos com IA diretamente do seu painel.
- * Version:           1.0.0
+ * Version:           1.0.1
  * Requires at least: 6.0
  * Requires PHP:      8.0
  * Author:            BlogAI Pro
@@ -23,7 +23,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 // -----------------------------------------------------------------------------
 // Constantes do plugin
 // -----------------------------------------------------------------------------
-define( 'BLOGAI_PRO_VERSION', '1.0.0' );
+define( 'BLOGAI_PRO_VERSION', '1.0.1' );
 define( 'BLOGAI_PRO_FILE', __FILE__ );
 define( 'BLOGAI_PRO_PATH', plugin_dir_path( __FILE__ ) );
 define( 'BLOGAI_PRO_URL', plugin_dir_url( __FILE__ ) );

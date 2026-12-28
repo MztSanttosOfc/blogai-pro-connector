@@ -1,6 +1,6 @@
 # BlogAI Pro — Plugin oficial para WordPress
 
-Plugin cliente da API oficial do **BlogAI Pro** (https://monzart.com.br).
+Plugin cliente da API oficial do **BlogAI Pro** (https://app.monzart.com.br).
 Toda a inteligência de IA permanece no BlogAI Pro; este plugin apenas consome a API.
 
 ## Requisitos
@@ -8,7 +8,7 @@ Toda a inteligência de IA permanece no BlogAI Pro; este plugin apenas consome a
 - PHP 8.0+
 
 ## Instalação (dev)
-1. Copie a pasta `blogai-pro-plugin/` para `wp-content/plugins/blogai-pro/`.
+1. Envie `blogai-pro.zip` em Plugins > Adicionar novo > Enviar plugin (ou copie esta pasta como `wp-content/plugins/blogai-pro/`).
 2. Ative o plugin no painel do WordPress.
 3. Acesse **BlogAI Pro** no menu lateral e faça login.
 
@@ -35,15 +35,11 @@ blogai-pro/
 └── languages/                # i18n
 ```
 
-### Fase 1 (atual)
-- Toda a arquitetura, classes, telas, rotas REST internas e assets estão implementados.
-- **Sem chamadas reais à API** — `Modules\API\Client` retorna dados MOCK marcados com `// TODO`.
-
-### Próxima fase
-Assim que a documentação da API oficial do BlogAI Pro for fornecida:
-1. Substituir os métodos MOCK em `modules/API/class-client.php` por chamadas reais via `$this->request()`.
-2. Ajustar a forma dos payloads (login, refresh, generate, library) se necessário.
-3. Nenhuma outra camada precisa ser reescrita — controllers, views e JS já consomem a assinatura pública final.
+### Estado atual
+- Cliente ligado à API oficial em `https://app.monzart.com.br/api/v1` (constante `BLOGAI_PRO_API_BASE_URL`).
+- Autenticação por API Token gerado em app.monzart.com.br (Conta > API Keys); login por e-mail/senha não é usado.
+- Geração de artigo com timeout de 180s e `Idempotency-Key`, para retry não gerar nem cobrar duas vezes.
+- Pacote instalável: `blogai-pro.zip` contendo a pasta `blogai-pro/` (sem `docs/` nem arquivos de desenvolvimento).
 
 ## Segurança
 - Nonces (`wp_create_nonce('wp_rest')` + `X-WP-Nonce`) em todas as chamadas do admin JS.
