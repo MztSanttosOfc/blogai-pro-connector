@@ -97,7 +97,13 @@ class Client {
 	}
 
 	public function generate_article( array $params ): array|WP_Error {
-		return $this->post( '/articles', $params );
+		// Geração com IA pode passar de 60s: timeout maior + idempotência
+		// para um retry não gerar (nem cobrar) duas vezes.
+		return $this->request( 'POST', '/articles', [
+			'body'    => $params,
+			'timeout' => 180,
+			'headers' => [ 'Idempotency-Key' => 'wp-gen-' . wp_generate_uuid4() ],
+		] );
 	}
 
 	public function analyze_topic( array $params ): array|WP_Error {
@@ -224,19 +230,19 @@ class Client {
 		$url  = $this->base_url . '/' . ltrim( $endpoint, '/' );
 		$auth = $token ?? (string) get_option( 'blogai_pro_auth_token', '' );
 
-		$headers = [
+		$headers = array_merge( [
 			'Accept'          => 'application/json',
 			'Content-Type'    => 'application/json',
 			'X-Plugin'        => 'blogai-pro-wp/' . BLOGAI_PRO_VERSION,
 			'X-Plugin-Site'   => home_url(),
-		];
+		], (array) ( $args['headers'] ?? [] ) );
 		if ( $auth ) {
 			$headers['Authorization'] = 'Bearer ' . $auth;
 		}
 
 		$request_args = [
 			'method'      => strtoupper( $method ),
-			'timeout'     => 60,
+			'timeout'     => (int) ( $args['timeout'] ?? 60 ),
 			'httpversion' => '1.1',
 			'headers'     => $headers,
 			'body'        => isset( $args['body'] ) ? wp_json_encode( $args['body'] ) : null,
