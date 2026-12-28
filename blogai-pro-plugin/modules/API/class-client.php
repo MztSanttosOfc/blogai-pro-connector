@@ -269,13 +269,16 @@ class Client {
 			'published_at'       => $when,
 			'scheduled_at'       => $when,
 		];
-		// Chave inclui status+hash: rascunho -> publicar não colide
-		// (mesma chave com corpo diferente viraria 409 no app).
-		$key = 'wp-pub-' . $id . '-' . $post_id . '-' . $status . '-' . substr( md5( (string) wp_json_encode( $body ) ), 0, 8 );
+		// Chave única por evento: os retries desta chamada reusam a
+		// mesma chave (replay seguro), mas uma transição nova
+		// (rascunho -> agendado -> rascunho) precisa executar de novo,
+		// não receber replay da primeira vez.
+		$key = 'wp-pub-' . wp_generate_uuid4();
 		return $this->request( 'POST', '/articles/' . rawurlencode( $id ) . '/wordpress', [
-			'body'    => $body,
-			'timeout' => 20,
-			'headers' => [ 'Idempotency-Key' => $key ],
+			'body'             => $body,
+			'timeout'          => 20,
+			'headers'          => [ 'Idempotency-Key' => $key ],
+			'idempotent_retry' => true,
 		] );
 	}
 
@@ -348,11 +351,12 @@ class Client {
 			'published_at'       => $when,
 			'scheduled_at'       => $when,
 		];
-		$key = 'wp-page-pub-' . $id . '-' . $page_id . '-' . $status . '-' . substr( md5( (string) wp_json_encode( $body ) ), 0, 8 );
+		$key = 'wp-page-pub-' . wp_generate_uuid4(); // única por evento (ver wordpress_callback)
 		return $this->request( 'POST', '/pages/' . rawurlencode( $id ) . '/wordpress', [
-			'body'    => $body,
-			'timeout' => 20,
-			'headers' => [ 'Idempotency-Key' => $key ],
+			'body'             => $body,
+			'timeout'          => 20,
+			'headers'          => [ 'Idempotency-Key' => $key ],
+			'idempotent_retry' => true,
 		] );
 	}
 
@@ -546,14 +550,14 @@ class Client {
 		// mesma janela de falha.
 		$can_retry = 'GET' === strtoupper( $method ) || ! empty( $args['idempotent_retry'] );
 		$response  = wp_remote_request( $url, $request_args );
-		for ( $attempt = 0; $can_retry && $attempt < 3; $attempt++ ) {
+		for ( $attempt = 0; $can_retry && $attempt < 5; $attempt++ ) {
 			$code_now = is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response );
 			$empty_ok = ! is_wp_error( $response ) && $code_now < 400
 				&& '' === trim( (string) wp_remote_retrieve_body( $response ) );
 			if ( ! is_wp_error( $response ) && ! in_array( $code_now, [ 502, 503, 504 ], true ) && ! $empty_ok ) {
 				break;
 			}
-			sleep( [ 1, 2, 4 ][ $attempt ] );
+			sleep( [ 1, 2, 4, 8, 8 ][ $attempt ] );
 			$response = wp_remote_request( $url, $request_args );
 		}
 
